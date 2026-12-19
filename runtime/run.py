@@ -13,6 +13,7 @@ a stderr blob.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import re
 import shutil
@@ -135,6 +136,44 @@ def _resolve_outputs(ir: dict, base_dir: Path) -> dict:
     return {**ir, "outputs": outputs}
 
 
+@contextlib.contextmanager
+def execution(
+    ir: dict,
+    workdir: Path | str | None,
+    overwrite: bool,
+    progress: bool,
+    ffmpeg: str,
+    keep_workdir: bool,
+):
+    """Share pass order, output paths and receipt accounting across both runners."""
+    scratch = workdir is None
+    wd = Path(tempfile.mkdtemp(prefix="ffmpeg-run-")) if scratch else Path(workdir)
+    receipt = Receipt(workdir=str(wd))
+    try:
+        if not scratch:
+            wd.mkdir(parents=True, exist_ok=True)
+        ir_exec = _resolve_outputs(ir, Path.cwd()) if scratch else ir
+        ir_run = ir_exec
+        if progress:
+            prog = dict(ir_exec.get("progress") or {}, enabled=True, url="pipe:1")
+            prog.setdefault("fields", ["out_time_us", "frame", "bitrate", "speed", "fps"])
+            ir_run = {**ir_exec, "progress": prog}
+
+        started = time.monotonic()
+        commands = [[ffmpeg, *args] for args in plan(ir_run, wd, overwrite)]
+        yield receipt, commands
+        receipt.seconds = round(time.monotonic() - started, 3)
+        made = sorted(_output_paths(ir_exec, wd))
+        if receipt.ok:
+            receipt.files = made
+        else:
+            receipt.partial = made
+    finally:
+        if scratch and not keep_workdir:
+            shutil.rmtree(wd, ignore_errors=True)
+            receipt.workdir = ""
+
+
 def run(
     ir: dict,
     *,
@@ -151,77 +190,51 @@ def run(
     outputs stay where the caller asked and scratch logs disappear cleanly. When `workdir`
     is explicit, relative outputs resolve inside `workdir`.
     """
-    tmp = None
-    if workdir is None:
-        tmp = tempfile.mkdtemp(prefix="ffmpeg-run-")
-        wd = Path(tmp)
-        ir_exec = _resolve_outputs(ir, Path.cwd())
-    else:
-        wd = Path(workdir)
-        wd.mkdir(parents=True, exist_ok=True)
-        ir_exec = ir
-
-    ir_run = ir_exec
-    if on_progress is not None:
-        prog = dict(ir_exec.get("progress") or {})
-        prog["enabled"] = True
-        prog["url"] = "pipe:1"
-        prog.setdefault("fields", ["out_time_us", "frame", "bitrate", "speed", "fps"])
-        ir_run = {**ir_exec, "progress": prog}
-
-    receipt = Receipt(workdir=str(wd))
-    started = time.monotonic()
-    for n, argv in enumerate(plan(ir_run, wd, overwrite)):
-        argv = [ffmpeg, *argv]
-        receipt.argvs.append(argv)
-        # Sequential on purpose: pass 2 reads the log pass 1 writes, so a failed pass stops the plan.
-        if on_progress is not None:
-            stderr_chunks: list[str] = []
-            proc = subprocess.Popen(
-                argv,
-                cwd=str(wd),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                bufsize=1,
-            )
-            assert proc.stdout is not None and proc.stderr is not None
-
-            def _drain_stderr(stream=proc.stderr, sink=stderr_chunks) -> None:
-                assert stream is not None
-                sink.append(stream.read())
-
-            t_err = threading.Thread(target=_drain_stderr, daemon=True)
-            t_err.start()
-            for event in progress_mod.parse_stream(iter(proc.stdout)):
-                receipt.progress.append(event)
-                on_progress(event)
-            t_err.join()
-            stderr_text = "".join(stderr_chunks)
-            rc = proc.wait()
-        else:
-            res = subprocess.run(
-                argv, cwd=str(wd), capture_output=True, text=True, check=False
-            )
-            stderr_text = res.stderr
-            rc = res.returncode
-        receipt.exit_codes.append(rc)
-        if rc != 0:
-            receipt.report = errors_mod.classify(stderr_text, argv[1:])
-            break
-    receipt.seconds = round(time.monotonic() - started, 3)
-    # ffmpeg opens the output before it fails, so a failed run's files are named as
-    # partial: an SDK that silently deletes a half-written file is as wrong as one that
-    # lists it as produced.
-    made = sorted(_output_paths(ir_exec, wd))
-    if receipt.ok:
-        receipt.files = made
-    else:
-        receipt.partial = made
-    if tmp and not keep_workdir:
-        shutil.rmtree(tmp, ignore_errors=True)
-        receipt.workdir = ""
+    with execution(ir, workdir, overwrite, on_progress is not None, ffmpeg, keep_workdir) as (
+        receipt,
+        commands,
+    ):
+        for argv in commands:
+            receipt.argvs.append(argv)
+            rc, stderr_text = _run_pass(argv, receipt, on_progress)
+            receipt.exit_codes.append(rc)
+            if rc != 0:
+                receipt.report = errors_mod.classify(stderr_text, argv[1:])
+                break
     return receipt
+
+
+def _run_pass(argv: list[str], receipt: Receipt, on_progress) -> tuple[int, str]:
+    wd = receipt.workdir
+    if on_progress is not None:
+        stderr_chunks: list[str] = []
+        proc = subprocess.Popen(
+            argv,
+            cwd=str(wd),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            bufsize=1,
+        )
+        assert proc.stdout is not None and proc.stderr is not None
+
+        def _drain_stderr(stream=proc.stderr, sink=stderr_chunks) -> None:
+            assert stream is not None
+            sink.append(stream.read())
+
+        t_err = threading.Thread(target=_drain_stderr, daemon=True)
+        t_err.start()
+        for event in progress_mod.parse_stream(iter(proc.stdout)):
+            receipt.progress.append(event)
+            on_progress(event)
+        t_err.join()
+        stderr_text = "".join(stderr_chunks)
+        rc = proc.wait()
+    else:
+        res = subprocess.run(argv, cwd=str(wd), capture_output=True, text=True, check=False)
+        stderr_text = res.stderr
+        rc = res.returncode
+    return rc, stderr_text
 
 
 def _output_paths(ir: dict, wd: Path) -> Iterable[str]:

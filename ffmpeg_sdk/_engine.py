@@ -6,11 +6,11 @@ in one place so callers just do `import ffmpeg_sdk`.
 
 from __future__ import annotations
 
-import contextlib
 import io
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -53,7 +53,16 @@ def surface_index_path() -> Path:
     return _state_root() / "surface-index"
 
 
+# Concurrent first-use checks must never read a half-built probe or index.
+_build_lock = threading.RLock()
+
+
 def ensure_ffir() -> Path:
+    with _build_lock:
+        return _ensure_ffir()
+
+
+def _ensure_ffir() -> Path:
     """Return path to the standalone C `ffir` libav* worker, compiling it on first use if needed."""
     bin_path = ffir_bin_path()
     sources = (
@@ -124,6 +133,11 @@ def ensure_ffir() -> Path:
 
 
 def ensure_probe() -> Path:
+    with _build_lock:
+        return _ensure_probe()
+
+
+def _ensure_probe() -> Path:
     """Return path to `av_probe`, compiling it on first use if needed."""
     probe = probe_path()
     if probe.exists() and probe.stat().st_mtime_ns >= (TOOLS_DIR / "av_probe.c").stat().st_mtime_ns:
@@ -201,6 +215,11 @@ def ensure_probe() -> Path:
 
 
 def ensure_surface() -> Path:
+    with _build_lock:
+        return _ensure_surface()
+
+
+def _ensure_surface() -> Path:
     """Return path to the sharded `surface-index/`, generating it on first use if needed."""
     idx = surface_index_path()
     if (idx / "_names.json").exists():
@@ -230,8 +249,7 @@ def ensure_surface() -> Path:
     make_surface.MANIFEST_PATH = build_dir / "manifest.json"
     make_surface.DOC_PATH = build_dir / "SURFACE.md"
     buf = io.StringIO()
-    with contextlib.redirect_stdout(buf):
-        rc = make_surface.main(["--probe", str(build_dir / "av_probe.tsv")])
+    rc = make_surface.main(["--probe", str(build_dir / "av_probe.tsv")], out=buf)
     if rc != 0:
         raise RuntimeError(f"Failed to build option surface:\n{buf.getvalue()}")
     return idx
