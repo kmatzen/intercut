@@ -39,6 +39,7 @@ from ffmpeg_sdk.pipeline import (
     probe_media,
 )
 from ffmpeg_sdk.probe import MediaInfo, check_inputs, probe_info
+from ffmpeg_sdk.timeline import Timeline
 from ffmpeg_sdk.verbs import clip, extract_frames, remux, thumbnail, transcode
 from ffmpeg_sdk.video import Frame, VideoDevice, VideoReader, VideoWriter, device_types
 from ffmpeg_sdk.viz import render_ascii, render_dot, render_mermaid
@@ -74,6 +75,7 @@ __all__ = [
     "InputHandle",
     "MediaInfo",
     "Pipeline",
+    "Timeline",
     "Rate",
     "RunError",
     "Size",

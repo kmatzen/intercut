@@ -180,7 +180,7 @@ def _check_selector(
                 f"{where}: selects {media} track #{idx} from {fid} ({info.path}), "
                 f"which has {have} {media} track(s)"
             )
-    elif kind == "index":
+    elif kind in ("index", "stream_index"):
         idx = int(sel.get("index", 0))
         if idx >= info.total_streams:
             errors.append(

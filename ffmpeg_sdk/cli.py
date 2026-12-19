@@ -5,6 +5,7 @@ Commands:
     intercut compile   <FILE.ff | --ir FILE | -- ffmpeg ...>   Print the compiled ffmpeg command
     intercut decompile <--ir FILE | -- ffmpeg ...>             Decompile ffmpeg CLI or IR into .ff
     intercut graph     <FILE.ff | --ir FILE | -- ffmpeg ...>   Render pipeline DAG (ascii|mermaid|dot)
+    intercut timeline  <FILE.ff | --ir FILE>                   Export SVG, HTML or JSON timing
     intercut parse     <FILE.ff | -- ffmpeg ...>               Emit Pipeline IR JSON
     intercut run       <FILE.ff | --ir FILE | -- ffmpeg ...>   Validate and execute with typed receipt
     intercut lsp                                               Start the .ff Language Server on stdio
@@ -147,6 +148,25 @@ def _cmd_check(args: argparse.Namespace) -> int:
         for note in report.surface_notes:
             print(f"  [note] {note}")
     return 0 if report.ok else 1
+
+
+def _cmd_timeline(args: argparse.Namespace) -> int:
+    pipe = _load_pipeline(args.ir, args.cmd, set_items=args.set)
+    timeline = pipe.to_timeline(probe_inputs=args.probe_inputs or args.previews)
+    fmt = args.format or (Path(args.output).suffix[1:].lower() if args.output else "") or "svg"
+    if fmt == "json":
+        rendered = timeline.to_json()
+    elif fmt == "svg":
+        rendered = timeline.to_svg(previews=args.previews)
+    elif fmt == "html":
+        rendered = timeline.to_html(previews=args.previews)
+    else:
+        raise SystemExit("Choose a .svg, .html or .json output.")
+    if args.output:
+        Path(args.output).write_text(rendered + "\n", encoding="utf-8")
+    else:
+        print(rendered)
+    return 0
 
 
 def _cmd_graph(args: argparse.Namespace) -> int:
@@ -368,6 +388,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_graph.add_argument("cmd", nargs="*", help=".ff file or ffmpeg command after --")
     p_graph.set_defaults(func=_cmd_graph)
 
+    timeline = sub.add_parser("timeline", help="Plan output tracks and transitions")
+    timeline.add_argument("--ir", help="Path to Pipeline IR JSON")
+    timeline.add_argument(
+        "--format", choices=("svg", "html", "json"), help="Default from output suffix or svg"
+    )
+    timeline.add_argument("-o", "--output", help="Write to a file instead of stdout")
+    timeline.add_argument(
+        "--probe-inputs", action="store_true", help="Read local stream timestamps"
+    )
+    timeline.add_argument(
+        "--previews", action="store_true", help="Probe inputs and embed thumbnails and waveforms"
+    )
+    _add_set_arg(timeline)
+    timeline.add_argument("cmd", nargs="*")
+    timeline.set_defaults(func=_cmd_timeline)
+
     p_lsp = sub.add_parser("lsp", help="Start the .ff Language Server (JSON-RPC over stdio)")
     p_lsp.set_defaults(func=_cmd_lsp)
 
@@ -418,6 +454,12 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return int(args.func(args))
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, SystemExit) as exc:
+        if args.subcommand == "timeline":
+            if args.format == "json" and not args.output:
+                print(json.dumps({"ok": False, "error": str(exc), "stage": "timeline"}))
+            else:
+                print(f"timeline: {exc}", file=sys.stderr)
+            return 2
         if not getattr(args, "json", False) or args.subcommand not in (
             "run",
             "check",

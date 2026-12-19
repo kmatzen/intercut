@@ -349,6 +349,8 @@ class Graph:
         return InputHandle(self, inp_id)
 
     def _decode_stream(self, input_id: str, media: str, index: int = 0) -> Stream:
+        if type(index) is not int or index < 0:
+            raise ValueError("Stream index must be a nonnegative integer")
         key = (input_id, media, index)
         if key in self._decode_cache:
             return self._decode_cache[key]

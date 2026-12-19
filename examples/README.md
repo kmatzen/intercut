@@ -121,7 +121,11 @@ zero. The shared `shot` function converts the video to 24 fps and fits it
 inside 640×360 with padding. The source clips can be silent. The separate
 music track fades in over 0.2 seconds and out over the last 0.5 seconds.
 
-![The three two-second clips start at 0, 1.5 and 3 seconds. Shaded regions mark the two half-second overlaps.](../docs/images/timeline.svg)
+Run `intercut timeline examples/montage.ff -o timeline.svg` to see the
+overlaps before rendering. This [preview with thumbnails](../docs/timeline.md)
+uses the same graph with the NASA clips in place of Dawn, Day and Night.
+
+![Three video clips starting at 0, 1.5 and 3 seconds, two transitions and a five-second music track with fades](../docs/images/timeline.svg)
 
 | Shot | Source interval | Position in the edit | Transition into shot |
 | --- | --- | --- | --- |

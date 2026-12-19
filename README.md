@@ -304,6 +304,18 @@ for w, h, rgb in job.iter_frames(max_frames=10):
 
 ---
 
+## Preview an edit
+
+```sh
+intercut timeline examples/montage.ff -o timeline.svg
+```
+
+[![Video clips, soundtrack and transition timing in the NASA montage](docs/images/timeline.svg)](docs/timeline.md)
+
+The [timeline guide](docs/timeline.md) explains stream selection, timestamp
+offsets and how to embed thumbnails and waveforms from local media.
+The preview above uses the [NASA source clips](docs/space.md).
+
 ## How it works
 
 ![Python, .ff and FFmpeg commands produce one JSON pipeline. Validate it locally, then run it with the FFmpeg CLI or native C backend.](docs/images/pipeline.svg)

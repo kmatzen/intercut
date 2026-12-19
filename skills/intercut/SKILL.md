@@ -35,6 +35,10 @@ On execution failure inspect `error`, `exit_codes` and `partial` when present.
 Do not remove partial files belonging to the user. Verify the stream layout,
 duration and decoded output before reporting success.
 
+For timing checks, use `intercut timeline --ir preview.json --probe-inputs --format json`.
+Times are rational strings in seconds. Inspect each track's warning and null
+bounds. Verify actual packet timestamps separately for sync-sensitive work.
+
 ## Choose an interface
 
 - In Python, `import intercut as ff`. Use `ff.probe_media(path)` for streams,

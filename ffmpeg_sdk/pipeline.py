@@ -17,6 +17,7 @@ from typing import Any
 from ffmpeg_sdk._engine import bind_engine_paths, ensure_ffir, ensure_probe, ensure_surface
 from ffmpeg_sdk.application import ApplicationResult, Bindings, Callback, execute
 from ffmpeg_sdk.probe import MediaInfo, check_inputs
+from ffmpeg_sdk.timeline import Timeline
 
 
 class ValidationError(ValueError):
@@ -136,6 +137,13 @@ class Pipeline:
     def to_shell(self) -> str:
         """Render the compiled ffmpeg command as a shell-quoted string."""
         return shlex.join(self.to_argv(include_ffmpeg=True))
+
+    def to_timeline(self, *, probe_inputs: bool = False) -> Timeline:
+        """Plan the output tracks in rational seconds, optionally probing local files."""
+        from ffmpeg_sdk.timeline import plan
+
+        self._require_media_pipeline()
+        return plan(self._ir, probe_inputs)
 
     def to_ascii(self) -> str:
         """Render this pipeline's DAG as a terminal-friendly ASCII overview."""
