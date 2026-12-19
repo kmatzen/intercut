@@ -116,6 +116,12 @@ def parse_block(lines: list[str], patterns: list[re.Pattern]) -> Progress:
         if key == "progress":
             ev.done = raw.strip() == "end"
             continue
+        # Before the first packet, FFmpeg can report N/A for clocks, size,
+        # bitrate and speed. Keep those optional fields unset for this event.
+        if raw.strip() == "N/A" and key in (
+            "bitrate", "total_size", "out_time_us", "out_time_ms", "out_time", "speed"
+        ):
+            continue
         base = "stream_q" if key.startswith("stream_") else key
         value = _coerce(key, raw)
         if base == "bitrate":
