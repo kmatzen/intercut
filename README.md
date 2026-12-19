@@ -308,6 +308,8 @@ for w, h, rgb in job.iter_frames(max_frames=10):
 
 ```sh
 intercut timeline examples/montage.ff -o timeline.svg
+intercut timeline examples/pip_grid.ff --expand --at 1
+intercut timeline examples/animated.ff --at 1.5
 ```
 
 [![Video clips, soundtrack and transition timing in the NASA montage](docs/images/timeline.svg)](docs/timeline.md)

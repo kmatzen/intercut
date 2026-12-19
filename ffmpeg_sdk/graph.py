@@ -134,6 +134,14 @@ class Stream:
             **kwargs,
         )
 
+    def opacity(self, curve):
+        """Multiply the alpha channel by a Keyframes curve in local PTS seconds."""
+        if self.media != "video":
+            raise ValueError("Opacity requires video")
+        return self.filter("format", pix_fmts="yuva444p").filter(
+            "geq", lum="lum(X,Y)", cb="cb(X,Y)", cr="cr(X,Y)", a=curve
+        )
+
     def raw_filter(
         self,
         source: str,
@@ -393,7 +401,12 @@ class Graph:
         for s in in_list:
             if s.graph is not self:
                 raise ValueError("All input streams must belong to this Graph.")
-        options, positional = _bind_filter_args(filter_name, args, kwargs)
+        from ffmpeg_sdk.keyframes import Keyframes, bind
+
+        curves = {k: v for k, v in kwargs.items() if isinstance(v, Keyframes)}
+        options, positional = _bind_filter_args(
+            filter_name, args, {k: v for k, v in kwargs.items() if k not in curves}
+        )
 
         if output_media is None:
             out_medias = [in_list[0].media if in_list else "video"]
@@ -409,6 +422,8 @@ class Graph:
         payload: dict[str, Any] = {"kind": "filter", "id": nid, "filter": filter_name}
         if options:
             payload["options"] = options
+        for key, curve in curves.items():
+            bind(payload, "opacity" if filter_name == "geq" and key == "a" else key, curve)
         if positional:
             payload["spelling"] = {"positional": positional}
         if len(in_list) > 1:

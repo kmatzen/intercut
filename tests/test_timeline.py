@@ -48,7 +48,11 @@ def test_split_overlay_concat():
         (name, m) for name in ("hd.mp4", "preview.mp4") for m in ("video", "audio")
     ]
     assert all(t.end == F(3, 2) for t in tracks)
-    assert tracks[0].clips == tracks[2].clips
+    # The preview reuses each timed contribution with one extra scale filter.
+    from dataclasses import replace
+
+    assert tracks[0].clips == tuple(replace(c, layers=c.layers[:-1]) for c in tracks[2].clips)
+    assert all(c.layers[-1].name == "scale" for c in tracks[2].clips)
     assert tracks[1].clips == tracks[3].clips
     assert len(tracks[0].clips) == 6
     assert [c.start for c in tracks[1].clips] == [0, F(1, 2), F(1, 2)]
@@ -237,3 +241,116 @@ def test_mix_with_delayed_contribution():
     assert (track.start, track.end) == (0, F(5, 2))
     assert track.clips[1].start == F(3, 2)
     assert track.clips[1].source_start == 0
+
+
+def test_hierarchical_text_and_agent_query(capsys):
+    grid = ff.from_file(EXAMPLES / "pip_grid.ff").to_timeline()
+    text = grid.to_text(width=96, expanded=True, ascii=True, at=1)
+    assert text.isascii() and max(map(len, text.splitlines())) <= 96
+    assert "xstack[3]" in text and "hflip" in text and "overlay" in text
+    active = grid.at(1)["tracks"][0]["clips"]
+    assert len(active) == 5
+    assert [c["source_time"] for c in active] == ["1", "1/2", "1", "1/2", "1"]
+    assert active[0]["layers"][-2]["time"] == "1/2"
+    assert active[0]["layers"][-1]["time"] == "1"
+    assert not grid.at("1.5")["tracks"][0]["clips"]
+    assert main(["timeline", str(EXAMPLES / "montage.ff"), "--format", "json", "--at", "3.25"]) == 0
+    query = json.loads(capsys.readouterr().out)
+    assert query["tracks"][0]["effects"] == ["wipeleft"]
+    assert [c["source_time"] for c in query["tracks"][0]["clips"]] == ["9/4", "1"]
+
+
+def test_keyframe_clocks_validation_and_retiming():
+    for easing, expected in [
+        ("hold", 0),
+        ("linear", 0.25),
+        ("ease_in", 0.0625),
+        ("ease_out", 0.4375),
+        ("ease_in_out", 0.15625),
+        ("cubic", 0.15625),
+    ]:
+        curve = ff.Keyframes([(0, 0), (1, 1)], easing=easing)
+        assert curve.at(-1) == 0 and curve.at(1) == curve.at(2) == 1
+        assert curve.at("1/4") == expected
+    for points in [[], [(1, 0), (1, 1)], [(1, 0), (0, 1)], [(0, float("nan"))]]:
+        with pytest.raises(ValueError):
+            ff.Keyframes(points)
+    g = ff.Graph()
+    a = g.input("test.mkv", duration=4)
+    layer = a.video.opacity(ff.Keyframes([(0, 0), (4, 1)]))
+    g.output(
+        "out.mkv", video=layer.trim(start=1, end=3).filter("reverse").filter("setpts", "PTS/2")
+    )
+    t = g.to_pipeline().to_timeline()
+    clip = t.at("1/4")["tracks"][0]["clips"][0]
+    assert clip["source_time"] == "5/2"
+    assert clip["layers"][1]["properties"]["opacity"] == 0.625
+    assert "polyline" in t.to_svg()
+
+
+def test_animated_roundtrip_and_safe_edits(tmp_path, capsys):
+    path = EXAMPLES / "animated.ff"
+    p = ff.from_file(path)
+    t = p.to_timeline()
+    assert "n8.x=432" in t.to_text(at="1.5")
+    assert "◆" in t.to_text()
+    assert ff.from_json(p.to_json()).to_timeline() == t
+    dest = tmp_path / "edit.json"
+    args = ["timeline", str(path), "--key", "n8.x=1.5:240", "--save-ir", str(dest)]
+    assert main(args) == 0
+    assert main(args) == 2
+    assert "n8.x=240" in ff.from_json(dest).to_timeline().to_text(at="1.5")
+    assert "n8.x=432" in p.to_timeline().to_text(at="1.5")
+    with pytest.raises(ValueError):
+        p.with_keyframe("n7.opacity", 1, 2)
+    with pytest.raises(ValueError):
+        p.with_keyframe("n0.x", 1, 2)
+    html = (
+        ff.from_file(path, params={"base": "</script><script>alert(1)</script>.mov"})
+        .to_timeline()
+        .to_html()
+    )
+    assert "<script>alert" not in html and 'type="range"' in html
+    ET.fromstring(t.to_svg())
+
+
+@pytest.mark.parametrize("backend", ["cli", "libav"])
+def test_rendered_keyframes_and_intermediate(tmp_path, backend):
+    g = ff.Graph()
+    for name, color, w in [("base", "black", 128), ("inset", "white", 32)]:
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                f"color=c={color}:s={w}x32:r=4:d=2",
+                "-c:v",
+                "ffv1",
+                str(tmp_path / (name + ".mkv")),
+            ],
+            check=True,
+        )
+    base = g.input(tmp_path / "base.mkv").video
+    inset = g.input(tmp_path / "inset.mkv").video.opacity(
+        ff.Keyframes([(0, 0), (1, 1), (2, 0)], easing="ease_in_out")
+    )
+    comp = base.overlay(inset, x=ff.Keyframes([(0, 0), (1, 64), (2, 0)]), y=0)
+    dst = tmp_path / "out.mkv"
+    g.output(dst, video=comp, video_codec="ffv1")
+    job = g.to_pipeline()
+    png = job.preview_frame(comp.node_id, "1")
+    assert not dst.exists()
+    assert png.startswith(b"\x89PNG")
+    assert job.run(backend=backend, raise_on_error=True).ok
+    data = subprocess.check_output(
+        ["ffmpeg", "-v", "error", "-i", str(dst), "-pix_fmt", "gray", "-f", "rawvideo", "-"]
+    )
+
+    def pixel(n, x):
+        return data[(n * 32 + 12) * 128 + x]
+
+    assert pixel(0, 8) < 5 and 115 <= pixel(2, 40) <= 140
+    assert pixel(4, 8) < 5 and pixel(4, 72) > 245

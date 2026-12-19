@@ -416,7 +416,7 @@ static int append_filter_node(sbuf_t *sb, const ffj_val *node)
                 continue;
             sb_putc(sb, first ? '=' : ':');
             first = 0;
-            sb_quote_filter_val(sb, vbuf);
+            sb_quote_filter_val(sb, ffj_str(pv, vbuf));
         }
     }
     for (size_t i = 0; i < opts->u.obj.len; i++) {
@@ -440,7 +440,7 @@ static int append_filter_node(sbuf_t *sb, const ffj_val *node)
         first = 0;
         sb_puts(sb, written_k);
         sb_putc(sb, '=');
-        sb_quote_filter_val(sb, vbuf);
+        sb_quote_filter_val(sb, ffj_str(opts->u.obj.vals[i], vbuf));
     }
     return 1;
 }

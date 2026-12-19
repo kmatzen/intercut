@@ -518,6 +518,22 @@
           "description": "A libavfilter instance. `filter` is the exact filter name; `options` keys are validated against the generated schema for that filter, including its enum names and numeric ranges.",
           "properties": {
             "kind": { "const": "filter" },
+            "keyframes": {
+              "type": "object",
+              "propertyNames": { "enum": ["x", "y", "opacity"] },
+              "additionalProperties": {
+                "type": "object", "required": ["points", "easing", "controls"], "additionalProperties": false,
+                "properties": {
+                  "points": { "type": "array", "minItems": 1, "items": {
+                    "type": "array", "minItems": 2, "maxItems": 2,
+                    "prefixItems": [{ "type": "string" }, { "type": "number" }]
+                  }},
+                  "easing": { "enum": ["hold", "linear", "ease_in", "ease_out", "ease_in_out", "cubic"] },
+                  "controls": { "type": "array", "minItems": 2, "maxItems": 2,
+                    "items": { "type": "number", "minimum": 0, "maximum": 1 } }
+                }
+              }
+            },
             "id": { "type": "string", "pattern": "^n[A-Za-z0-9_]*$" },
             "filter": { "type": "string", "pattern": "^[a-zA-Z][a-zA-Z0-9_]*$" },
             "options": { "$ref": "#/$defs/options" },

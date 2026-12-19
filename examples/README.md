@@ -167,6 +167,20 @@ intercut run examples/pip_grid.ff --no-overwrite \
   --set hd_out=build/space/grid.mp4 --set preview_out=build/space/small.mp4
 ```
 
+## Animate a moving inset
+
+![TESS moving across Earth with keyframed opacity and position](../docs/images/animated.webp)
+
+[animated.ff](animated.ff) uses three position keys and four opacity keys.
+Run `intercut timeline examples/animated.ff --at 1.5` to see the curves
+in your terminal. [Inspect the intermediate frames](../docs/timeline.md#scrub-and-compare-intermediate-frames)
+or render the full video using the [NASA clips](../docs/space.md).
+
+```sh
+intercut run examples/animated.ff --no-overwrite --set base=build/space/globe.mkv \
+  --set inset=build/space/pass.mkv --set out=build/space/animated.mp4
+```
+
 ## Choose an interface
 
 ![Four samples from the two-pass GIF show the Sun, a dissolve, TESS and Earth](../docs/images/interfaces.webp)

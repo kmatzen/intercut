@@ -138,6 +138,18 @@ class Pipeline:
         """Render the compiled ffmpeg command as a shell-quoted string."""
         return shlex.join(self.to_argv(include_ffmpeg=True))
 
+    def preview_frame(self, node, at) -> bytes:
+        """Render a PNG of an intermediate video node at an output time."""
+        from ffmpeg_sdk.timeline_views import frame_png
+
+        return frame_png(self, node, at)
+
+    def with_keyframe(self, target, at, value) -> Pipeline:
+        """Return a new pipeline with an updated animated node.property."""
+        from ffmpeg_sdk.keyframes import edited
+
+        return Pipeline(edited(self.to_ir(), target, at, value), gaps=self.gaps)
+
     def to_timeline(self, *, probe_inputs: bool = False) -> Timeline:
         """Plan the output tracks in rational seconds, optionally probing local files."""
         from ffmpeg_sdk.timeline import plan

@@ -13,6 +13,8 @@ from functools import lru_cache
 from html import escape
 from pathlib import Path
 
+from ffmpeg_sdk.keyframes import Keyframes, bind
+
 
 def _time(value):
     text = str(value).strip()
@@ -32,6 +34,27 @@ def _min(a, b):
 
 
 @dataclass(frozen=True)
+class Layer:
+    """A filter output clock expressed as an affine function of output time."""
+
+    node: str
+    name: str
+    port: int
+    options: dict
+    curves: dict[str, Keyframes]
+    scale: F = F(1)
+    offset: F = F(0)
+
+    def local(self, t):
+        return self.scale * t + self.offset
+
+    def retimed(self, shift, scale):
+        return replace(
+            self, scale=self.scale / scale, offset=self.offset - shift * self.scale / scale
+        )
+
+
+@dataclass(frozen=True)
 class ClipInterval:
     input_id: str
     path: str
@@ -41,6 +64,13 @@ class ClipInterval:
     end: F | None
     source_start: F
     rate: F = F(1)
+    layers: tuple[Layer, ...] = ()
+
+    def source_time(self, t):
+        return self.source_start + (t - self.start) * self.rate
+
+    def active(self, t):
+        return self.start <= t and (self.end is None or t < self.end)
 
     @property
     def source_end(self):
@@ -92,7 +122,14 @@ class _Span:
             t(self.start),
             t(self.end),
             tuple(
-                replace(c, start=t(c.start), end=t(c.end), rate=c.rate / scale) for c in self.clips
+                replace(
+                    c,
+                    start=t(c.start),
+                    end=t(c.end),
+                    rate=c.rate / scale,
+                    layers=tuple(layer.retimed(shift, scale) for layer in c.layers),
+                )
+                for c in self.clips
             ),
             tuple(Effect(e.name, t(e.start), t(e.end)) for e in self.effects),
         )
@@ -186,7 +223,28 @@ _PRESERVE = set(
 
 def _filter(name, o, parts, pad):
     s = parts[0]
-    if name in _PRESERVE:
+    if name in ("reverse", "areverse"):
+        if s.end is None:
+            raise ValueError("reverse needs a bounded input")
+        total = s.start + s.end
+        return replace(
+            s,
+            clips=tuple(
+                replace(
+                    c,
+                    start=total - c.end,
+                    end=total - c.start,
+                    source_start=c.source_end,
+                    rate=-c.rate,
+                    layers=tuple(layer.retimed(total, -1) for layer in c.layers),
+                )
+                for c in reversed(s.clips)
+            ),
+            effects=tuple(
+                Effect(e.name, total - e.end, total - e.start) for e in reversed(s.effects)
+            ),
+        )
+    if name == "geq" or name in _PRESERVE:
         return s
     if name in ("trim", "atrim"):
         if o.keys() - {"start", "end", "duration"} or ("duration" in o and "end" in o):
@@ -347,7 +405,48 @@ def _resolve_graph(graph, source):
                 return inputs[0]
             if node["kind"] != "filter" or not inputs:
                 raise ValueError(f"unknown timing for {node['kind']}")
-            return _filter(node["filter"], node.get("options", {}), inputs, pad)
+            name = node["filter"]
+            options = node.get("options", {})
+            curves = {k: Keyframes(**v) for k, v in node.get("keyframes", {}).items()}
+            if curves:
+                expected = {"filter": name}
+                for prop, curve in curves.items():
+                    bind(expected, prop, curve)
+                if any(options.get(k) != v for k, v in expected["options"].items()):
+                    raise ValueError(f"{node_id} keyframes disagree with executable filter options")
+            visible = {
+                k: v for k, v in options.items() if k not in curves and not (curves and k == "a")
+            }
+            # Tag each input before combining. The current filter runs in its
+            # own output clock, while earlier filters follow any time remap.
+            if len(inputs) > 1:
+                for port, part in enumerate(inputs):
+                    layer = Layer(node_id, name, port, visible, curves if port == 1 else {})
+                    inputs[port] = replace(
+                        part,
+                        clips=tuple(replace(c, layers=c.layers + (layer,)) for c in part.clips),
+                    )
+            result = _filter(name, options, inputs, pad)
+            if len(inputs) > 1:
+                # Segment placement shifts upstream clocks, but the combining
+                # node itself runs at the assembled output PTS.
+                return replace(
+                    result,
+                    clips=tuple(
+                        replace(
+                            c,
+                            layers=c.layers[:-1]
+                            + (replace(c.layers[-1], scale=F(1), offset=F(0)),),
+                        )
+                        for c in result.clips
+                    ),
+                )
+            if name in ("split", "asplit"):
+                return result
+            layer = Layer(node_id, name, 0, visible, curves)
+            return replace(
+                result, clips=tuple(replace(c, layers=c.layers + (layer,)) for c in result.clips)
+            )
         finally:
             active.remove(node_id)
 
@@ -467,6 +566,59 @@ def plan(ir, probe_inputs=False):
 class Timeline:
     tracks: tuple[Track, ...]
 
+    def at(self, seconds):
+        """Query active contributions in half-open output intervals."""
+        t = _time(seconds)
+        rows = []
+        for track in self.tracks:
+            active = []
+            for c in track.clips:
+                if not c.active(t):
+                    continue
+                layers = []
+                for layer in c.layers:
+                    local = layer.local(t)
+                    layers.append(
+                        {
+                            "node": layer.node,
+                            "filter": layer.name,
+                            "port": layer.port,
+                            "time": str(local),
+                            "options": layer.options,
+                            "properties": {
+                                key: curve.at(local) for key, curve in layer.curves.items()
+                            },
+                        }
+                    )
+                active.append(
+                    {
+                        "input": c.input_id,
+                        "path": c.path,
+                        "media": c.media,
+                        "index": c.index,
+                        "clip_time": str(t - c.start),
+                        "source_time": str(c.source_time(t)),
+                        "bounded": c.end is not None,
+                        "layers": layers,
+                    }
+                )
+            rows.append(
+                {
+                    "output": track.output,
+                    "media": track.media,
+                    "index": track.index,
+                    "warning": track.warning,
+                    "clips": active,
+                    "effects": [e.name for e in track.effects if e.start <= t < e.end],
+                }
+            )
+        return {"time": str(t), "tracks": rows}
+
+    def to_text(self, *, width=96, expanded=False, ascii=False, at=None):
+        from ffmpeg_sdk.timeline_views import terminal
+
+        return terminal(self, width, expanded, ascii, None if at is None else _time(at))
+
     def to_json(self):
         """Exact rational seconds, with null for unknown bounds."""
         data = asdict(self)
@@ -475,26 +627,24 @@ class Timeline:
                 c["source_end"] = clip.source_end
         return json.dumps(data, default=str, indent=2)
 
-    def to_svg(self, *, previews=False):
-        return _svg(self.tracks, previews)
+    def to_svg(self, *, previews=False, at=None):
+        return _svg(self.tracks, previews, None if at is None else _time(at))
 
-    def to_html(self, *, previews=False):
-        return (
-            '<!doctype html><html lang="en"><meta charset="utf-8"><title>Intercut timeline</title>'
-            "<style>body{background:#101726;margin:1em}svg{width:100%;min-width:780px;height:auto}</style>"
-            "<body>" + self.to_svg(previews=previews) + "</body></html>"
-        )
+    def to_html(self, *, previews=False, at=0, still=None):
+        from ffmpeg_sdk.timeline_views import html_view
+
+        return html_view(self, self.to_svg(previews=previews), _time(at), still)
 
 
 def _preview(c):
     if c.end is None or c.media not in ("audio", "video") or not Path(c.path).is_file():
         return ""
-    length = c.source_end - c.source_start
+    length = abs(c.source_end - c.source_start)
     video = c.media == "video"
     # Avoid allocating an unbounded showwavespic buffer for long recordings.
     if not video and length > 60:
         return ""
-    at = c.source_start + (length / 2 if video else 0)
+    at = min(c.source_start, c.source_end) + (length / 2 if video else 0)
     selector = f"0:{c.media[0]}:{c.index}"
     cmd = [
         "ffmpeg",
@@ -528,23 +678,13 @@ def _seconds(value):
     return "?" if value is None else f"{float(value):.5g}"
 
 
-def _svg(tracks, previews):
+def _svg(tracks, previews, at):
     left = 270
     width = 820
     row = 74 if previews else 49
-    lo = min([F(0)] + [t.start for t in tracks if t.start is not None])
-    hi = max(
-        [F(0)]
-        + [
-            x
-            for t in tracks
-            for c in (t, *t.clips, *t.effects)
-            for x in (c.start, c.end)
-            if x is not None
-        ]
-    )
-    if hi <= lo:
-        hi = lo + 1
+    from ffmpeg_sdk.timeline_views import bounds
+
+    lo, hi = bounds(tracks)
 
     def x(t):
         return left + float((t - lo) / (hi - lo)) * width
@@ -605,6 +745,30 @@ def _svg(tracks, previews):
                     )
             svg.append("</g>")
             y += row
+            if c.end is not None:
+                for layer in c.layers:
+                    for key, curve in layer.curves.items():
+                        text(26, y + 24, escape(f"{layer.node}.{key}"), "#ffc382", 15)
+                        values = [v for _, v in curve.points]
+
+                        def point(t):
+                            ratio = (curve.at(layer.local(t)) - min(values)) / (
+                                max(values) - min(values) or 1
+                            )
+                            return f"{x(t):.2f},{y + 33 - 28 * ratio:.2f}"
+
+                        points = " ".join(
+                            point(c.start + (c.end - c.start) * i / 160) for i in range(161)
+                        )
+                        svg.append(
+                            f'<polyline fill="none" stroke="#ffc382" stroke-width="2" points="{points}"/>'
+                        )
+                        for clock, _ in curve.points:
+                            instant = (clock - layer.offset) / layer.scale
+                            if c.start <= instant <= c.end:
+                                cx, cy = point(instant).split(",")
+                                svg.append(f'<circle cx="{cx}" cy="{cy}" r="4" fill="#ffc382"/>')
+                        y += 40
         for e in t.effects:
             text(26, y + 19, label(e.name), "#ffacc4", 15)
             svg.append(
@@ -627,4 +791,6 @@ def _svg(tracks, previews):
             svg.append(
                 f'<text x="{pos}" y="39" text-anchor="middle" font-size="15" fill="#ebf2ff">{_seconds(value)} s</text>'
             )
+    if at is not None and lo <= at <= hi:
+        svg.append(f'<path d="M{x(at)} 46V{y}" stroke="#ffacc4" stroke-width="2"/>')
     return "\n".join(backdrop + svg + ["</svg>"])

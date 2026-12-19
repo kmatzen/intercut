@@ -731,10 +731,13 @@ static int configure_filter_graph(const ffir_pipeline *p, const ffj_val *g_ir,
 
         if (dec->codec_type == AVMEDIA_TYPE_VIDEO) {
             AVRational sar = dec->sample_aspect_ratio.num ? dec->sample_aspect_ratio : (AVRational){1, 1};
+            AVRational fps = av_guess_frame_rate(ins[in_idx].fmt, ist, NULL);
+            if (fps.num <= 0 || fps.den <= 0)
+                fps = (AVRational){0, 1};
             snprintf(args, sizeof(args),
-                     "video_size=%dx%d:pix_fmt=%d:time_base=%d/%d:pixel_aspect=%d/%d",
+                     "video_size=%dx%d:pix_fmt=%d:time_base=%d/%d:pixel_aspect=%d/%d:frame_rate=%d/%d",
                      dec->width, dec->height, dec->pix_fmt,
-                     ist->time_base.num, ist->time_base.den, sar.num, sar.den);
+                     ist->time_base.num, ist->time_base.den, sar.num, sar.den, fps.num, fps.den);
             ret = avfilter_graph_create_filter(&src_ctx, vsrc, name, args, NULL, gs->graph);
         } else {
             char layout[128];

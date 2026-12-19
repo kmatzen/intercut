@@ -39,6 +39,13 @@ For timing checks, use `intercut timeline --ir preview.json --probe-inputs --for
 Times are rational strings in seconds. Inspect each track's warning and null
 bounds. Verify actual packet timestamps separately for sync-sensitive work.
 
+Use `intercut timeline --ir plan.json --format json --at 3.25` to inspect
+active layers. Look up the current node IDs before editing. To change an
+animated property use `--key n8.x=1.5:240 --save-ir NEW.json` with the
+correct node and a local key time. Recheck the saved pipeline. Decode
+intermediate frames only for trusted local media with `--frame NODE --at
+SECONDS -o NEW.png`.
+
 ## Choose an interface
 
 - In Python, `import intercut as ff`. Use `ff.probe_media(path)` for streams,

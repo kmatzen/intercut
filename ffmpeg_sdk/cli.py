@@ -152,18 +152,64 @@ def _cmd_check(args: argparse.Namespace) -> int:
 
 def _cmd_timeline(args: argparse.Namespace) -> int:
     pipe = _load_pipeline(args.ir, args.cmd, set_items=args.set)
-    timeline = pipe.to_timeline(probe_inputs=args.probe_inputs or args.previews)
-    fmt = args.format or (Path(args.output).suffix[1:].lower() if args.output else "") or "svg"
-    if fmt == "json":
-        rendered = timeline.to_json()
+    if args.output and any(
+        Path(args.output).resolve() == Path(f).resolve()
+        for f in (args.ir, *args.cmd)
+        if f and Path(f).suffix in (".json", ".ff")
+    ):
+        raise ValueError("Choose an output separate from the source pipeline")
+    if args.key:
+        if not args.save_ir:
+            raise ValueError("Use --save-ir NEW.json to preserve your edit")
+        for item in args.key:
+            target, spec = item.split("=", 1)
+            instant, value = spec.rsplit(":", 1)
+            pipe = pipe.with_keyframe(target, instant, value)
+        pipe.check(raise_on_error=True)
+        if args.output and Path(args.save_ir).resolve() == Path(args.output).resolve():
+            raise ValueError("Choose separate paths for the timeline and pipeline")
+        with open(args.save_ir, "x", encoding="utf-8") as dest:
+            dest.write(pipe.to_json() + "\n")
+    elif args.save_ir:
+        raise ValueError("--save-ir requires --key")
+    fmt = (
+        args.format
+        or (Path(args.output).suffix[1:].lower() if args.output else "")
+        or ("svg" if args.previews else "text")
+    )
+    still = None
+    if args.frame:
+        if args.at is None or not args.output or fmt not in ("png", "html"):
+            raise ValueError("Use --frame NODE --at SECONDS -o NEW.png or NEW.html")
+        data = pipe.preview_frame(args.frame, args.at)
+        if fmt == "png":
+            with open(args.output, "xb") as dest:
+                dest.write(data)
+            return 0
+        still = (args.frame, data)
+    timeline = pipe.to_timeline(probe_inputs=args.probe_inputs or args.previews or bool(args.frame))
+    if fmt in ("text", "txt", "ascii"):
+        width = (
+            args.width
+            if args.width is not None
+            else max(40, min(160, shutil.get_terminal_size((96, 24)).columns))
+        )
+        rendered = timeline.to_text(
+            width=width, expanded=args.expand, ascii=fmt == "ascii", at=args.at
+        )
+    elif fmt == "json":
+        rendered = (
+            timeline.to_json() if args.at is None else json.dumps(timeline.at(args.at), indent=2)
+        )
     elif fmt == "svg":
-        rendered = timeline.to_svg(previews=args.previews)
+        rendered = timeline.to_svg(previews=args.previews, at=args.at)
     elif fmt == "html":
-        rendered = timeline.to_html(previews=args.previews)
+        rendered = timeline.to_html(previews=args.previews, at=args.at or 0, still=still)
     else:
-        raise SystemExit("Choose a .svg, .html or .json output.")
+        raise SystemExit("Choose a .txt, .svg, .html or .json output.")
     if args.output:
-        Path(args.output).write_text(rendered + "\n", encoding="utf-8")
+        with open(args.output, "x" if args.frame or args.key else "w", encoding="utf-8") as dest:
+            dest.write(rendered + "\n")
     else:
         print(rendered)
     return 0
@@ -391,7 +437,9 @@ def build_parser() -> argparse.ArgumentParser:
     timeline = sub.add_parser("timeline", help="Plan output tracks and transitions")
     timeline.add_argument("--ir", help="Path to Pipeline IR JSON")
     timeline.add_argument(
-        "--format", choices=("svg", "html", "json"), help="Default from output suffix or svg"
+        "--format",
+        choices=("text", "ascii", "svg", "html", "json"),
+        help="Default from output suffix or text",
     )
     timeline.add_argument("-o", "--output", help="Write to a file instead of stdout")
     timeline.add_argument(
@@ -399,6 +447,23 @@ def build_parser() -> argparse.ArgumentParser:
     )
     timeline.add_argument(
         "--previews", action="store_true", help="Probe inputs and embed thumbnails and waveforms"
+    )
+    timeline.add_argument(
+        "--expand", action="store_true", help="Expand composition and filter lanes"
+    )
+    timeline.add_argument("--width", type=int, help="Terminal columns (40 to 500)")
+    timeline.add_argument("--at", help="Inspect an output instant in seconds")
+    timeline.add_argument(
+        "--frame", metavar="NODE", help="Render the selected intermediate at --at to a new PNG"
+    )
+    timeline.add_argument(
+        "--key",
+        action="append",
+        metavar="NODE.PROPERTY=TIME:VALUE",
+        help="Edit an animated value in local seconds",
+    )
+    timeline.add_argument(
+        "--save-ir", metavar="NEW.json", help="Save edited pipeline without overwriting"
     )
     _add_set_arg(timeline)
     timeline.add_argument("cmd", nargs="*")
