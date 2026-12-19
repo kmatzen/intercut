@@ -24,6 +24,7 @@ sdk.FS.writeFile("/input.mkv", bytes);
 const reader = new sdk.VideoReader("/input.mkv");
 try {
     const frame = reader.read();
+    if (!frame) throw new Error("Empty clip");
     console.log(frame.width, frame.height, frame.pts, frame.sourceSignal);
 } finally {
     reader.delete();
@@ -38,6 +39,41 @@ protocols are enabled. `read()` returns null at EOF. Each RGB array belongs
 to the caller. `seek(index)` uses zero-based presentation order. PTS values
 are bigint ticks or null when unknown. Operations after initialization are
 synchronous. Use a module worker for large files.
+
+## Inspect a frame in a browser
+
+The [frame inspector](https://github.com/kmatzen/intercut/blob/main/examples/native/frame.html)
+opens a local video, seeks by frame number, draws RGB pixels on a canvas
+and displays the source timestamp and pixel format. No upload is required.
+From a checkout, install the release into an isolated directory and serve
+only the three public assets on loopback.
+
+```sh
+mkdir -p build/frame-viewer/public
+npm install --prefix build/frame-viewer https://github.com/kmatzen/intercut/releases/download/v0.3.0/kmatzen-intercut-0.3.0.tgz
+cp build/frame-viewer/node_modules/@kmatzen/intercut/video.mjs build/frame-viewer/public/
+cp build/frame-viewer/node_modules/@kmatzen/intercut/video.wasm build/frame-viewer/public/
+cp examples/native/frame.html build/frame-viewer/public/index.html
+python -m http.server 8000 --bind 127.0.0.1 --directory build/frame-viewer/public
+```
+
+Open <http://127.0.0.1:8000/> and select a short clip. Try frame 60 of the
+[montage](https://github.com/kmatzen/intercut/tree/main/examples#cut-a-highlight-montage).
+It should appear at 2.5 seconds. Stop the server with Ctrl+C.
+
+The viewer imports the adjacent ES module directly. A browser canvas
+needs four channels per pixel, so it copies the three RGB bytes and sets
+alpha to 255. The frame remains usable after the reader is deleted.
+For repeated seeks, keep the reader open until switching files.
+
+## Run the same seek in Node
+
+The [contact sheet guide](https://github.com/kmatzen/intercut/blob/main/docs/native.md#run-the-node-version)
+uses `node:fs/promises` to load a clip into `sdk.FS`. It extracts several
+frames and writes one PPM image to stdout. To save a video created by the
+writer above, import `writeFile` from `node:fs/promises` and run
+`await writeFile("clip.mkv", bytes, {flag: "wx"})`. The exclusive flag
+protects an existing file.
 
 ## Third-party code and rebuilding
 

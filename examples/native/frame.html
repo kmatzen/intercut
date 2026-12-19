@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Intercut frame inspector</title>
+<style>
+  body { margin: 3em auto; max-width: 56rem; padding: 0 1em; background: #101726; color: #ebf2ff; font: 16px system-ui; }
+  form { display: flex; flex-wrap: wrap; align-items: center; gap: 1em; }
+  input, button { font: inherit; }
+  input[type=number] { width: 6em; }
+  output { display: block; color: #77dbcc; margin: 1em 0; }
+  canvas { max-width: 100%; }
+</style>
+<h1>Intercut frame inspector</h1>
+<p>Choose a short MP4 or Matroska file. Frame numbers start at zero.</p>
+<form>
+  <input type="file" required aria-label="Video" accept=".mp4,.mkv">
+  <label>Frame <input type="number" min="0" max="2147483647" value="0" required></label>
+  <button disabled>Show frame</button>
+</form>
+<output>Loading Intercut…</output>
+<canvas hidden></canvas>
+<script type="module">
+  import init from "./video.mjs";
+
+  const form = document.querySelector("form");
+  const [file, index, button] = form.elements;
+  const status = document.querySelector("output");
+  const canvas = document.querySelector("canvas");
+  const sdk = await init();
+  button.disabled = false;
+  status.textContent = "Ready. Decoding happens on this device.";
+
+  form.onsubmit = async event => {
+    event.preventDefault();
+    button.disabled = true;
+    canvas.hidden = true;
+    try {
+      const bytes = new Uint8Array(await file.files[0].arrayBuffer());
+      sdk.FS.writeFile("/clip", bytes);
+      let reader, frame;
+      try {
+        reader = new sdk.VideoReader("/clip");
+        reader.seek(index.valueAsNumber);
+        frame = reader.read();
+      } finally {
+        reader?.delete();
+        sdk.FS.unlink("/clip");
+      }
+      if (!frame) throw new Error("End of video");
+      const {width, height, rgb, pts, timeBaseNum, timeBaseDen} = frame;
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext("2d");
+      const image = ctx.createImageData(width, height);
+      for (let i = 0, j = 0; i < rgb.length; i += 3, j += 4) {
+        image.data[j] = rgb[i];
+        image.data[j + 1] = rgb[i + 1];
+        image.data[j + 2] = rgb[i + 2];
+        image.data[j + 3] = 255;
+      }
+      ctx.putImageData(image, 0, 0);
+      canvas.hidden = false;
+      const time = pts === null ? "Unknown PTS" : `${pts} × ${timeBaseNum}/${timeBaseDen} s`;
+      status.textContent = `${width} × ${height} · ${frame.sourceSignal.format} · ${time}`;
+    } catch (error) {
+      status.textContent = "Could not decode this frame. " + String(error);
+    } finally {
+      button.disabled = false;
+    }
+  };
+</script>
+</html>

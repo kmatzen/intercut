@@ -1,8 +1,10 @@
 # Media recipes
 
+[Reorder audio tracks](#reorder-audio-tracks) ·
+[Cut a montage](#cut-a-highlight-montage) · [Animate an inset](#animate-a-moving-inset) ·
 [Inspect streams and audio](#inspect-streams-and-audio) · [Compare pixels](#compare-pixels) ·
 [Preview a GIF](#one-edit-three-outputs) · [Build a mosaic](#build-a-mosaic) ·
-[Find cuts](#compare-cpu-and-gpu-detection)
+[Find cuts](#compare-cpu-and-gpu-detection) · [Native and WebAssembly contact sheets](../docs/native.md)
 
 The gallery uses [public-domain NASA footage](../docs/space.md). The offline
 demo generates its own test pattern so you can run it without downloading anything.
@@ -39,6 +41,45 @@ entry in `cuts-cpu.json`. It should point to frame 36 at 3/2 seconds.
 | Cover a fixed lower third | [`mask`](#compare-pixels) | `masked.mkv` shows a Python pixel edit in a native pipeline. The worker retains video timing and encodes available audio to PCM. This fixed mask does no object tracking. |
 | Check an RGB intermediate | [`lossless`](#compare-pixels) | `rgb.mkv` stores the decoded RGB24 frames in FFV1. A second decode must match the original RGB SHA-256. The video-only writer uses a constant rate, falling back to 24 fps if unavailable. |
 | Run cut detection on NVIDIA hardware | [`cuda`](#compare-cpu-and-gpu-detection) | `cuts-cuda.json` uses the same scoring function with NVDEC and CuPy. Only the per-frame score returns to the host. |
+
+## Reorder audio tracks
+
+The [multitrack example](multitrack.py) generates three seconds of video and
+two tones. A pulsing 48 kHz track starts with the picture. A fading 32 kHz
+tone stands in for commentary that starts 375 ms late. Make the commentary
+the first audio track while keeping both tracks in sync.
+
+Use the base install from the [quick start](../README.md#install--quick-start).
+The script needs a new directory and works offline without NumPy.
+
+```sh
+python -m examples.multitrack
+intercut timeline --ir build/multitrack/plan.json --probe-inputs --at 0.5
+```
+
+![The video and pulsing audio start at zero. The first output audio track shows the fading cue from 0.375 to 2.375 seconds.](../docs/images/multitrack.svg)
+
+Open `build/multitrack/review.html` to scrub the plan or `timeline.svg` for a
+static preview. Compare the plan with the start times printed from the actual
+`review.mkv` file. Switch audio tracks in a player to hear each tone separately.
+
+| Source in `tracks.mkv` | Destination in `review.mkv` | Codec | Start | End |
+| --- | --- | --- | ---: | ---: |
+| Video 0 | Video 0 | FFV1 | 0 s | 3 s |
+| Audio 1 | Audio 0 | PCM, 32 kHz | 0.375 s | 2.375 s |
+| Audio 0 | Audio 1 | FLAC, 48 kHz | 0 s | 3 s |
+
+The default picture is a test pattern. To reproduce the image above, first
+[render the NASA edit](../docs/space.md), then run the following command.
+It takes the first three seconds of picture and generates the same two tones.
+
+```sh
+python -m examples.multitrack --video build/space/montage.mp4 --output build/space/commentary
+```
+
+See [track identity and time](../docs/timeline.md#track-identity-and-time)
+for the Python graph and [the Python guide](../docs/python.md) for more
+ways to use the generated source.
 
 ## Inspect streams and audio
 
@@ -202,6 +243,7 @@ installation above. Each encoder writes to its own new directory.
 | DSL | [palette.ff](gif/palette.ff) and [encode.ff](gif/encode.ff) | Import a shared [sampling function](gif/prepare.ff), bind paths and combine the source with an external palette. |
 | CLI | [run.sh](gif/run.sh) | Compile each graph to JSON, execute it and retain a machine-readable receipt. |
 | C pipeline API | [gif_passes.c](gif/gif_passes.c) | Parse and validate the two JSON jobs, then encode directly through libav. |
+| C, C++ and Node | [Contact sheets](../docs/native.md) | Read nonconsecutive frames with installed CMake targets or the WebAssembly package. |
 | C frame API | [extract_frame.c](extract_frame.c) | Seek by frame number, retain pixels across reader close and write RGB rows using the actual stride. |
 
 ### Python graph

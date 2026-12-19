@@ -332,6 +332,32 @@ def test_progress_rejects_a_field_the_schema_does_not_admit():
         progress_mod.parse("frame=1\nnonsense_field=2\nprogress=end\n")
 
 
+def test_progress_before_first_muxed_packet():
+    stream = """frame=0
+bitrate=N/A
+total_size=N/A
+out_time_us=N/A
+out_time_ms=N/A
+out_time=N/A
+speed=N/A
+progress=continue
+frame=72
+bitrate= 391.8kbits/s
+total_size=142832
+out_time_us=3000000
+out_time_ms=3000000
+out_time=00:00:03.000000
+speed=2.5x
+progress=end
+"""
+    early, last = progress_mod.parse_stream(iter(stream.splitlines()))
+    assert early.frame == 0 and not early.done
+    assert early.seconds is early.out_time_ms is early.out_time is None
+    assert early.bitrate is early.bitrate_kbps is early.total_size is early.speed is None
+    assert last.done and last.seconds == 3 and last.speed == 2.5
+    assert last.bitrate_kbps == 391.8
+
+
 def test_fps_na_parses_as_none():
     events = progress_mod.parse("frame=0\nfps=N/A\nprogress=end\n")
     assert events[0].fps is None and events[0].frame == 0

@@ -1,6 +1,30 @@
 # The Pipeline IR
 
-[`ir.schema.json`](ir.schema.json) defines the pipeline intermediate representation (JSON Schema draft 2020-12). Every pipeline in Intercut — whether parsed from an existing `ffmpeg` command line, authored directly as JSON, or emitted by a future high-level helper — takes this shape.
+The [JSON schema](ir.schema.json) describes two kinds of pipeline.
+Save a Python pipeline with `job.to_json()` and restore one with `ff.from_json(path)`.
+The CLI uses `intercut parse` and accepts the result with `--ir`. Plans reference
+external files. They can also include raw FFmpeg options. Review paths, flags
+and parser gaps on the [original command](../docs/cli.md) before saving it.
+
+## Inspect a plan
+
+Start with the [quick start](../README.md#install--quick-start) to create
+`build/multitrack/plan.json`. Run from the repository root because the media
+paths in this plan are relative.
+
+```sh
+intercut check --ir build/multitrack/plan.json --probe-inputs
+intercut compile --ir build/multitrack/plan.json --json
+intercut timeline --ir build/multitrack/plan.json --probe-inputs --at 0.5 --format json
+```
+
+The maps select video 0, audio 1 and audio 0 in that order. The second
+input audio track becomes the first audio track in the output. The graph
+compiler scopes the codecs to their **output** ordinals with
+`-c:a:0 pcm_s16le -c:a:1 flac`. The [timeline](../docs/timeline.md)
+reads the delayed track's first timestamp from the media when probing.
+
+## Pipeline forms
 
 The 1.1.0 application form has an ordered `application` array and no file inputs or outputs.
 The first entry is a named `source`. Each subsequent `transform` or `sink` references an earlier
@@ -11,9 +35,9 @@ The 1.0.0 FFmpeg form has three top-level stages **inputs → graphs → outputs
 
 ```
 global     threads · log_level · timestamps · hw_devices · auto_conversion_filters · options
-inputs[]   id · url · format · seek · loops · hwaccel · read_rate · decoders · options · written
+inputs[]   id · url · format · seek · ts_offset · loops · hwaccel · read_rate · decoders · options · written
 graphs[]   id · nodes[] (decode | filter | convert | label | raw_filter) · links[] · resources · spelling
-outputs[]  id · url · format · on_exists · mappings[] · streams[] · metadata · attachments · options · written
+outputs[]  id · url · format · seek · on_exists · mappings[] · streams[] · metadata · attachments · options · written
              streams[]: media · source · codec · codec_spelling · rc · bitstream_filters ·
                         disposition · display_matrix · timestamps · frames · options · written
 progress   enabled · url · fields · period · cancel · receipt
@@ -22,30 +46,40 @@ raw_argv   pre[] · post[]
 
 ---
 
-## Why the IR uses these shapes
+## Fields to review
 
 | IR concept | Why it is modeled this way |
 | --- | --- |
-| `seek.mode` | In `ffmpeg`, `-ss` before `-i` performs a fast keyframe seek, while `-ss` after `-i` decodes and discards frames. Storing a single timestamp plus an implicit ordering convention reproduces that footgun. Making `seek.mode` explicit separates the two behaviors. |
-| `convert` nodes | Pixel-format and sample-format conversions directly affect quality, color accuracy, and performance. Implicit `swscale` insertion is invisible in command diffs. Modeling `convert` as an explicit graph node — and letting `global.auto_conversion_filters: false` reject implicit conversions at validation time — makes format changes visible and reviewable. |
+| `seek` | The owner determines flag placement. Input-side `-ss` seeks in the demuxer. Output-side `-ss` discards decoded material before the cut. Stream copy can constrain the first usable keyframe. |
+| `convert` nodes | Explicit pixel and sample format conversions make quality and performance choices visible in a plan. |
 | `options` maps | Every codec, filter, muxer, demuxer, and bitstream filter exposes its own `AVOption` table. Keeping them in `options` dictionaries keyed by `ffmpeg`'s own option names lets the generated build surface type-check them without hand-coding thousands of schema fields that break across releases. |
 | `written` option lists | Semantic maps (`rc`, `options`, `force_key_frames`) exist for validation. To prevent the compiler from silently renaming or dropping flags the caller supplied (for example, turning bare `-crf 23` into `-crf:v 23`), `input`, `output`, and `outputStream` also record `written` `{token, value}` pairs so the CLI compiler prints what the caller actually wrote. |
 | Typed `mappings` | Structured selectors (such as `{kind: "media", file: "in0", media: "audio", index: 3}`) can be checked against probed input streams, avoiding brittle regexes over `-map` strings. |
-| Closed `rc` (rate control) | `-crf`, `-qp`, `-b:v`, `-maxrate`, and `-bufsize` interact in codec-specific ways; `ffmpeg` often accepts contradictory combinations silently. Grouping them under `rc.mode` makes validity checkable, while `rc.spelling` preserves codec-specific spellings (`-crf` vs `-cq`). |
-| `on_exists` defaults to `fail` | Unlike `-y` (which is global in the CLI), `on_exists` is per-output and refuses to overwrite existing files unless explicitly allowed. |
+| `rc` | Rate control groups quality, bitrate and pass settings. `rc.spelling` preserves codec-specific names such as `-cq`. |
+| `on_exists` | The compiler emits `-y` for `overwrite`. FFmpeg treats it as a global flag. The managed CLI runner also adds `-y` by default. Use fresh destinations and review explicit flags even with `--no-overwrite` or `run(overwrite=False)`. |
 | Typed escape hatches (`raw_filter`, `raw_argv`) | Unmodeled filter fragments and raw CLI tokens remain typed IR nodes instead of opaque strings, so they still serialize, participate in schema validation, and appear in run receipts. |
 
 ---
 
-## Compilation rules: IR → `ffmpeg` argv
+## Animation data
 
-In `ffmpeg`, option position matters: options attach to the *next* input or output file. The CLI compiler (`tools/ir_roundtrip.py:emit`) emits global flags first, then each input's options followed by `-i <url>`, then filter graphs, then each output's options followed by `<url>`.
+For [keyframed layers](../docs/timeline.md#query-and-edit-by-id),
+`graphs[].nodes[].keyframes` records points, easing and control values by
+property. The filter options contain the executable expressions. Use
+`job.with_keyframe("n8.x", "3/2", 240)` on the [animated example](../examples/animated.ff)
+or `intercut timeline --key` with `--save-ir` to update both together.
+Node IDs belong to the compiled plan and can change after a graph edit.
+
+## Compile to FFmpeg arguments
+
+File options attach to the *next* input or output. The CLI compiler (`tools/ir_roundtrip.py:emit`) emits global flags first, then each input's options followed by `-i <url>`, then filter graphs, then each output's options followed by `<url>`.
 
 | IR field | Emitted `ffmpeg` argv |
 | --- | --- |
 | `global.threads` | `-threads N` (global, at the front of argv) |
-| `inputs[i].seek` (`mode: "input"`) | `-ss <at>` immediately before that input's `-i` |
-| `inputs[i].seek` (`mode: "output"`) | `-ss <at>` in the output block (with `-accurate_seek` when required) |
+| `inputs[i].seek` | `-ss`, `-to` and `-t` before this input’s `-i` |
+| `inputs[i].ts_offset` | `-itsoffset` before `-i`, shifting the input streams together |
+| `outputs[o].seek` | `-ss`, `-to` and `-t` in the output block |
 | `inputs[i].format`, `.decoders`, `.options` | `-f <fmt>`, `-c:<media> <decoder>`, and input options before `-i` |
 | `inputs[i].hwaccel` | `-hwaccel`, `-hwaccel_device`, `-hwaccel_output_format` |
 | `graphs[g]` (per-stream linear or labelled chain) | `-vf <chain>` or `-af <chain>` on the owning output stream, preserving argument order and aliases via `spelling` |
@@ -58,48 +92,67 @@ In `ffmpeg`, option position matters: options attach to the *next* input or outp
 | `outputs[o].streams[].rc` / `.options` (when `written` is absent) | Canonical `-crf` / `-qp` / `-b:` / `-maxrate:` / `-bufsize:` and sorted `-<name>:<media> <value>` |
 | `outputs[o].streams[].bitstream_filters` | `-bsf:<media> f1,f2=k=v` |
 | `outputs[o].media_policies` | `-vn`, `-an`, `-sn`, `-dn` |
-| `outputs[o].on_exists` | `-y` for `overwrite`, `-n` or omitted for `fail` |
-| `progress` | `-nostats -progress <url>` (defaults to `pipe:2`; `runtime/run.py` routes to `pipe:1` during managed execution) |
+| `outputs[o].on_exists` | `-y` for `overwrite`, omitted for `fail` |
+| `progress` | `-nostats -progress <url>` when enabled. The default is `pipe:2`. The managed CLI runner routes progress to `pipe:1`. |
 
-**Determinism:** When compiling freshly constructed IR (without `written`), options inside each block are sorted by key so equivalent IR documents emit identical argv. When round-tripping parsed CLI commands, `written` preserves the caller's exact option tokens and order.
+The compiler sorts options in newly constructed option maps. When a parsed
+command contains `written` entries, the compiler can reuse the original tokens.
+Review the compiled arguments after changing the JSON. Prefer changing the
+original graph or command and rebuilding the plan.
 
----
+## Native execution
 
-## Compilation rules: IR → `libav*` (planned P2 backend)
+The [C library](../c/ffir.h) parses JSON, validates a pipeline, constructs
+arguments or executes supported graphs directly through FFmpeg libraries.
+The Python API runs `job.run(backend="libav")` in an isolated `ffir` subprocess.
+Use the CLI backend for raw options, the managed two-pass runner and typed
+Python progress callbacks. The native executor rejects escape hatches with
+`EscapeHatchUnsupported`.
 
-The planned in-process backend compiles the same IR directly to `libav*` calls inside an isolated worker subprocess (so a codec crash cannot take down the host process):
+To run the quick start plan a second time with the native worker, first
+give the copy a new destination. Run this Python block from the repository
+root with unused filenames.
 
-| IR field | `libav*` equivalent |
-| --- | --- |
-| `inputs[i]` | `avformat_open_input` + `avformat_find_stream_info` with options passed in an `AVDictionary` |
-| `graphs[g].nodes[kind=decode]` | Matching decoder feeding an `AVFilter` `buffersrc` |
-| `graphs[g].nodes[kind=filter]` | `avfilter_graph_create_filter` + `av_set_options_string` |
-| `graphs[g].nodes[kind=convert]` | The equivalent filter, or `sws_getCachedContext` / `swr_alloc_set_opts2` for in-memory frames |
-| `graphs[g].nodes[kind=label]` | Pad attached to a `buffersink` |
-| `outputs[o].streams[]` | `avformat_new_stream` + `avcodec_open2` + `avcodec_send_frame` / `avcodec_receive_packet` + `av_interleaved_write_frame` |
-| `global.hw_devices` | `av_hwdevice_ctx_create`, attached to decoder and encoder `hw_device_ctx` |
-| `progress` | Muxer and codec stats callbacks emitting the same typed events as the CLI `-progress` parser |
-| `cli-only` features (e.g. two-pass, display matrix, overwrite check) | Emulated in the runner according to [`LEDGER.md`](../LEDGER.md) |
+```python
+from pathlib import Path
+import intercut as ff
 
-**Escape-hatch precedence:** `raw_argv.pre/post`, `inputs[].raw`, `outputs[].raw`, and `streams[].raw` are appended in declaration order after the structured fields they accompany. A raw entry that duplicates an option already emitted by the IR is a validation error rather than a silent last-wins override.
+root = Path("build/multitrack")
+ir = ff.from_json(root / "plan.json").to_ir()
+ir["outputs"][0]["url"] = str(root / "native.mkv")
+job = ff.from_ir(ir)
+job.check(probe_inputs=True)
+with (root / "native.json").open("x", encoding="utf-8") as plan:
+    plan.write(job.to_json())
+```
 
----
+After generating the plan, the standalone worker needs no Python runtime.
 
-## Compiler and validator invariants
+```sh
+c/build.sh
+build/ffir check build/multitrack/native.json
+build/ffir argv build/multitrack/native.json
+build/ffir run build/multitrack/native.json --json
+ffprobe -v error -show_entries stream=codec_name,start_time build/multitrack/native.mkv
+```
 
-1. **Unique IDs and valid links:** Every input, output, graph, and node `id` is unique, and all links resolve to declared nodes (`tools/validate_ir.py` checks these beyond JSON Schema).
-2. **Exported pads resolve:** Every stream with `source: {graph, pad}` references a pad that the named graph actually exports.
-3. **Media types match across links:** Linking a video pad into an audio pad is caught statically, before execution.
-4. **Build compatibility is checked up front:** `tools/validate_surface.py` checks codec/filter existence, option names, enum values, and numeric ranges against the probed surface; `runtime/preflight.py` asks `libav*` whether the muxer, encoder, container/codec pair, pixel format, and filter graph can actually configure.
-5. **Consistent time units:** Public APIs use seconds; `time_base` overrides are explicit under `timestamps`. Nothing outside the runtime deals with `AV_TIME_BASE`.
-6. **Raw nodes are CLI-only:** Any IR containing a raw node (`raw_filter`, `raw_argv`, or `.raw`) targets the CLI backend; the in-process backend must reject it at validation time with `EscapeHatchUnsupported`.
-7. **Deterministic output:** Compiling the same IR always produces the same argv bytes.
+Expect FFV1 at zero, PCM at 0.375 s and FLAC at zero. Use
+`build/ffir frames PLAN.json --max 10` for binary RGB frame output or
+`job.iter_frames(max_frames=10)` for Python tuples of width, height and
+RGB bytes. See the [two-pass GIF consumer](../examples/README.md#native-c)
+for a C application that loads and runs two plans.
 
----
+## Validation
 
-## Typing `options` via the generated surface
+[Structural validation](../tools/validate_ir.py) checks identifiers, links
+and exported pads in addition to JSON Schema. [Preflight](../runtime/preflight.py)
+checks container, encoder, pixel format and filter compatibility. Probe inputs
+to check actual stream selectors and durations. A successful check still
+depends on the media and available resources at execution time.
 
-In `ir.schema.json`, `options` maps accept arbitrary JSON scalars because valid option keys and types depend on the installed `ffmpeg` build. `tools/make_surface.py` probes `libav*` directly (`tools/av_probe.c`) to generate per-object option tables under `build/surface-index/`, and `tools/validate_surface.py` validates every `options` map against those tables:
+## Option types from the local build
+
+In `ir.schema.json`, `options` maps accept arbitrary JSON scalars because valid option keys and types depend on the installed `ffmpeg` build. `tools/make_surface.py` probes `libav*` directly (`tools/av_probe.c`) to generate per-object option tables under `build/surface-index/`, and `tools/validate_surface.py` uses those tables for validation.
 
 - `libx264` option names are checked against the encoder's own table and child classes (with close-match suggestions for typos like `aqmode` → `aq-mode`).
 - Enum values are checked against attached `AV_OPT_TYPE_CONST` members (for int and flags options).

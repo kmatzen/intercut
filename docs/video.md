@@ -8,14 +8,22 @@ The base install reads and writes frames, bytes and Python buffers. Install
 `pip install -e '.[frames]'` for NumPy views, linear-light operations, DLPack
 and graph array callbacks. No computer vision framework is required.
 
+Use the [quick start](../README.md#install--quick-start) to generate
+`build/multitrack/tracks.mkv` for the CPU examples below. The
+[offline montage](../examples/README.md#cut-a-highlight-montage) provides
+a short H.264 clip you can use in place of `source.mp4` for device tests.
+The HDR examples require your own appropriately tagged HDR source.
+
 ```python
 import intercut as ff
 
-with ff.VideoReader("source.mkv") as reader:
+with ff.VideoReader("build/multitrack/tracks.mkv") as reader:
     frame = reader.read()
     if frame is not None:
         rgb = frame.to_bytes()  # tightly packed RGB24
-        with ff.VideoWriter("copy.mkv", width=frame.width, height=frame.height, fps=25) as out:
+        with ff.VideoWriter(
+            "build/multitrack/copy.mkv", width=frame.width, height=frame.height, fps=reader.fps
+        ) as out:
             out.write(rgb)
             out.consume(reader)
 ```
@@ -25,12 +33,12 @@ with ff.VideoReader("source.mkv") as reader:
 ```python
 import intercut as ff
 
-with ff.VideoReader("input.mp4") as source:
+with ff.VideoReader("build/multitrack/tracks.mkv") as source:
     first = source[0]
     rgb = first.numpy()                 # uint8 HWC, read-only
     rgb16 = first.numpy("rgb48le")      # encoded values, no tone mapping
     source.seek_frame(0)
-    with ff.VideoWriter("edited.mkv", width=source.width, height=source.height,
+    with ff.VideoWriter("build/multitrack/edited.mkv", width=source.width, height=source.height,
                         fps=source.fps or 25) as sink:
         sink.consume(source, lambda frame: 255 - frame.numpy())
 ```
@@ -86,6 +94,8 @@ existing Python frame. For explicit uploads, use a supported source
 layout such as YUV420P with Vulkan or VideoToolbox.
 
 ```python
+import intercut as ff
+
 with ff.VideoReader("source.mp4") as source, ff.VideoDevice("vulkan") as device:
     original = source[0]
     resident = original.upload(device)
@@ -291,7 +301,9 @@ the stream to frames. The SDK cannot distinguish inherited tags from those
 that appeared in a specific packet.
 
 ```python
-with ff.VideoReader("input.mp4") as reader:
+import intercut as ff
+
+with ff.VideoReader("build/multitrack/tracks.mkv") as reader:
     previous = None
     for frame in reader:
         current = (frame.width, frame.height, frame.signal)
@@ -329,6 +341,12 @@ frames |> external_sink("monitor")
 Bind a fresh set of Python callbacks each time you run it. This example inverts
 RGB bytes in a constant-rate clip and monitors the original timestamps.
 
+```mermaid
+flowchart LR
+    C["camera · original frames"] --> G["grade · invert RGB"] --> E["encode · inverted.mkv"]
+    C --> M["monitor · print timestamps"]
+```
+
 ```python
 from threading import Event
 import intercut as ff
@@ -336,8 +354,8 @@ import intercut as ff
 job = ff.from_file("examples/application.ff")
 job = ff.from_json(job.to_json())
 stop = Event()
-with ff.VideoReader("source.mkv") as reader, ff.VideoWriter(
-    "inverted.mkv", width=reader.width, height=reader.height, fps=reader.fps
+with ff.VideoReader("build/multitrack/tracks.mkv") as reader, ff.VideoWriter(
+    "build/multitrack/inverted.mkv", width=reader.width, height=reader.height, fps=reader.fps
 ) as writer:
     result = job.run_application({
         "camera": lambda: reader,
@@ -387,6 +405,8 @@ function and primaries. A writer expects code values in the intended output
 transfer and primaries. It does not automatically transform the gamut.
 
 ```python
+import intercut as ff
+
 with ff.VideoReader("bt2020-pq.mp4") as source:
     with ff.VideoWriter("hdr.mp4", width=source.width, height=source.height,
                         fps=source.fps, codec="libx265", format="rgb48le",
@@ -409,6 +429,8 @@ for exact RGB round trips. This does not preserve the original compressed stream
 ### HDR previews and precision
 
 ```python
+import intercut as ff
+
 with ff.VideoReader("input.hevc") as source:
     for frame in source:
         if frame.dynamic_hdr:
@@ -437,6 +459,11 @@ separate from static `hdr_metadata`. Previews ignore dynamic instructions
 and re-encoding does not preserve them.
 
 ## Native consumers
+
+[Extract a frame in C or build a contact sheet in C++ or Node](native.md)
+to compare retained frames, row strides, seek order and timestamps. The
+[browser viewer](../wasm/README.md#inspect-a-frame-in-a-browser) uses
+the same frame numbers.
 
 Build with `cmake -S . -B build/native && cmake --build build/native`.
 The default target needs only C11 and four FFmpeg libraries. Add
@@ -467,7 +494,7 @@ takes the place of one named sink. Bind the remaining nodes in Python.
 ```python
 import intercut as ff
 
-media = ff.transcode("input.mkv", "edited.mp4", scale=(1280, 720))
+media = ff.transcode("build/multitrack/tracks.mkv", "build/multitrack/edited.mp4", scale=(320, 180))
 app = ff.from_file("examples/application.ff")
 invert = bytes(reversed(range(256)))
 result = media.run_filtered(
@@ -510,8 +537,10 @@ finishes before the next frame is consumed. The output path in the job is
 unused. This bridge does not mux audio or insert Python into a serialized IR.
 
 ```python
-job = ff.transcode("input.mp4", "unused.mp4", audio_codec=None, scale=(640, 360))
-with ff.VideoWriter("result.mkv", width=640, height=360, fps=25) as sink:
+import intercut as ff
+
+job = ff.transcode("build/multitrack/tracks.mkv", "unused.mp4", audio_codec=None, scale=(640, 360))
+with ff.VideoWriter("build/multitrack/result.mkv", width=640, height=360, fps=24) as sink:
     job.process_frames(sink, lambda rgb: rgb[:, ::-1])
 ```
 

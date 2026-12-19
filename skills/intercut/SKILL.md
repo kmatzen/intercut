@@ -22,15 +22,18 @@ Use a local clip with one video stream for this example. Run from the
 directory containing `input.mp4`. Choose a fresh name for both output files.
 
 ```sh
+intercut check --probe-inputs --json -- ffmpeg -i input.mp4 -map 0:v:0 -c:v libx264 -crf 24 preview.mp4
 intercut parse -o preview.json -- ffmpeg -i input.mp4 -map 0:v:0 -c:v libx264 -crf 24 preview.mp4
 intercut check --ir preview.json --probe-inputs --json
 intercut compile --ir preview.json --json
 intercut run --ir preview.json --probe-inputs --no-overwrite --quiet --json
 ```
 
-Check each exit status before continuing. Parse stdout as JSON for the last
-three commands. Check `ok`, errors and `gaps` on validation. The compiler
-returns an argument array. Never concatenate it into a shell command.
+Check each exit status before continuing. Read JSON from stdout for both
+`check` calls, `compile` and `run`. Inspect `ok`, errors and `gaps` on the
+original command. Resolve gaps before continuing because the saved plan
+omits parser diagnostics. Review the compiler's argument array before
+execution. Never concatenate it into a shell command.
 On execution failure inspect `error`, `exit_codes` and `partial` when present.
 Do not remove partial files belonging to the user. Verify the stream layout,
 duration and decoded output before reporting success.
@@ -39,15 +42,17 @@ For timing checks, use `intercut timeline --ir preview.json --probe-inputs --for
 Times are rational strings in seconds. Inspect each track's warning and null
 bounds. Verify actual packet timestamps separately for sync-sensitive work.
 
-Use `intercut timeline --ir plan.json --format json --at 3.25` to inspect
-active layers. Look up the current node IDs before editing. To change an
-animated property use `--key n8.x=1.5:240 --save-ir NEW.json` with the
+Add `--at 1` to inspect active layers one second in. On a graph with an
+animated property, look up the current node IDs before editing. Use
+`--key n8.x=1.5:240 --save-ir NEW.json` with the
 correct node and a local key time. Recheck the saved pipeline. Decode
 intermediate frames only for trusted local media with `--frame NODE --at
 SECONDS -o NEW.png`.
 
 ## Choose an interface
 
+- The [CLI guide](https://github.com/kmatzen/intercut/blob/main/docs/cli.md)
+  includes a generated test clip, verification commands and error handling.
 - In Python, `import intercut as ff`. Use `ff.probe_media(path)` for streams,
   `ff.VideoReader` for frame access and `ff.Graph` for multi-input edits.
 - Use `ff.from_file(path, params=...)` or CLI `--set key=value` for a reusable
