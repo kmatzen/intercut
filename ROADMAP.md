@@ -18,6 +18,17 @@ mean a milestone has shipped. See [session examples and limitations](docs/video.
 | 0.6 · Bindings | [Relocatable CMake package](docs/video.md#native-consumers), C++ consumer tests, Python conformance tests, [typed Node and browser package](docs/video.md#testing-and-distributing-the-javascript-package), Chrome and module worker tests | Verify additional browser engines and expand codec coverage |
 | 0.7 · Devices | [Device selection and transfers](docs/video.md#devices-and-transfers) in C, C++ and Python, retained hardware frames, explicit download, Vulkan and VideoToolbox uploads, isolated CPU and [CUDA DLPack](docs/video.md#cuda-dlpack) exports, fused RGB24 conversion, single-plane and batched native CUDA exports, [offline CUDA compilation and opt-in PyTorch and Main10 tests](docs/video.md#checking-cuda-exports) and a [latency benchmark](benchmarks/cuda_dlpack.py) | Verify CUDA synchronization and ownership on physical GPUs, publish transfer measurements and evaluate other backends |
 
+## Reliable renders and agent evaluation
+
+| Issue | Acceptance check |
+| --- | --- |
+| [#35 Overlay timing](https://github.com/kmatzen/intercut/issues/35) | [Primary-clock overlays](docs/sync.md) preserve base frames in both rate directions and with a delayed inset. |
+| [#36 Output assertions](https://github.com/kmatzen/intercut/issues/36) | The [verifier](docs/sync.md#check-a-saved-video) detects shifted presentation times, missing frames and audio offsets. |
+| [#37 Diagnostics](https://github.com/kmatzen/intercut/issues/37) | [JSON reports](docs/diagnostics.md) identify the failing input or option and a possible repair. |
+| [#38 Agent trials](https://github.com/kmatzen/intercut/issues/38) | CI replays [trusted solutions](benchmarks/agents/README.md). Keep live agent sessions separate and score unseen inputs. |
+| [#39 Release](https://github.com/kmatzen/intercut/issues/39) | Verify the [v0.4.0 distributions](docs/releases.md) and update the Homebrew tap. |
+| [#40 Licensing](https://github.com/kmatzen/intercut/issues/40) | Each distribution carries the [project license](docs/licensing.md) and retains applicable third-party notices. |
+
 ## Async execution
 
 [Roadmap #31](https://github.com/kmatzen/intercut/issues/31) tracks opt-in

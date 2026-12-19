@@ -50,7 +50,7 @@ only the three public assets on loopback.
 
 ```sh
 mkdir -p build/frame-viewer/public
-npm install --prefix build/frame-viewer https://github.com/kmatzen/intercut/releases/download/v0.3.0/kmatzen-intercut-0.3.0.tgz
+npm install --prefix build/frame-viewer https://github.com/kmatzen/intercut/releases/download/v0.4.0/kmatzen-intercut-0.4.0.tgz
 cp build/frame-viewer/node_modules/@kmatzen/intercut/video.mjs build/frame-viewer/public/
 cp build/frame-viewer/node_modules/@kmatzen/intercut/video.wasm build/frame-viewer/public/
 cp examples/native/frame.html build/frame-viewer/public/index.html
@@ -77,6 +77,9 @@ protects an existing file.
 
 ## Third-party code and rebuilding
 
+The [Intercut license](../docs/licensing.md) covers the project's own code.
+The package includes separate notices for FFmpeg and Emscripten.
+
 This WebAssembly module uses FFmpeg under the GNU LGPL version 2.1 or later.
 See COPYING.LGPLv2.1 and EMSCRIPTEN-LICENSE in the package. FFmpeg is provided
 without warranty. The matching source archive `intercut-wasm-source-VERSION.tar.gz`
@@ -100,9 +103,8 @@ complete video as a `Uint8Array` or Node `Buffer`. The reader copies the bytes,
 so budget memory for both the original clip and the worker's copy, plus the
 decoder and any frames you retain.
 
-The async export is new since v0.3.0. Use a package built from this checkout
-until a release includes it. With the Emscripten setup above, run these
-commands from the repository root.
+Use v0.4.0 or newer for the async export. To build from source, run these
+commands from the repository root with the Emscripten setup above.
 
 ```sh
 export FFMPEG_SRC=/path/to/ffmpeg

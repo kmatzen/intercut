@@ -1,5 +1,6 @@
 # Media recipes
 
+[Overlay mixed rates and verify timestamps](../docs/sync.md) ·
 [Run renders with FastAPI and asyncio](render_api/README.md) ·
 [Reorder audio tracks](#reorder-audio-tracks) ·
 [Cut a montage](#cut-a-highlight-montage) · [Animate an inset](#animate-a-moving-inset) ·

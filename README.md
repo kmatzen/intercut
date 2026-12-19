@@ -24,15 +24,15 @@ brew install kmatzen/intercut/intercut
 intercut doctor --json
 ```
 
-For the latest CLI including `intercut timeline`, use
+For the development CLI from main, use
 `brew install --HEAD kmatzen/intercut/intercut` in place of the stable install.
 For `import intercut` in your own Python environment, use pip.
 
 ### Source checkout
 
-Use the checkout for the examples, timelines and keyframed overlays.
-The [v0.3.0 release files](docs/releases.md#install-from-github-releases)
-predate those timeline features. Python and the CLI ship as `intercut`.
+Use the checkout for the examples or install from
+[GitHub Releases](docs/releases.md#install-from-github-releases).
+Python and the CLI ship as `intercut`.
 The [Node and browser package](wasm/README.md) is `@kmatzen/intercut`.
 
 You need Python 3.10+, FFmpeg 7+ with `ffmpeg` and `ffprobe` on your path,
@@ -82,6 +82,8 @@ implemented in Python, `.ff`, a shell script and C.
 | Build a graph, encode multiple outputs and handle failures | [Python pipelines](docs/python.md) |
 | Write parameterized edits with reusable functions | [The .ff language](docs/dsl.md) |
 | Import FFmpeg arguments, check a file, run a saved plan or set up editor support | [CLI and language server](docs/cli.md) |
+| Composite different frame rates and assert output PTS | [Overlay clocks and verification](docs/sync.md) |
+| Repair missing stream maps and unavailable encoders | [Structured diagnostics](docs/diagnostics.md) |
 | Follow track timing, inspect frames or change a keyframe | [Timelines and composition](docs/timeline.md) |
 | Read frames, process pixels or work with HDR and CUDA DLPack | [Video sessions](docs/video.md) |
 | Seek and build a contact sheet with an installed library | [C, C++ and Node](docs/native.md) |
@@ -150,7 +152,7 @@ waveforms above with `--previews` and the [NASA clips](docs/space.md).
 3. **Render and verify.** The CLI backend manages multiple passes, progress
    and receipts. Use [the native backend](ir/README.md#native-execution)
    for supported graphs or link the [frame library](docs/native.md)
-   into your application. Check the output file when precise timing matters.
+   into your application. Use [intercut verify](docs/sync.md#check-a-saved-video) to check the saved file.
 
 ## CI and releases
 
@@ -160,6 +162,12 @@ and checks WebAssembly in Node and Chrome. The [verification guide](docs/verific
 covers local tests, build-specific snapshots and parity checks. Stable tags
 publish tested artifacts to GitHub Releases. Follow the
 [release guide](docs/releases.md) for registry publishing and upgrades.
+
+[Replay the agent benchmark](benchmarks/agents/README.md) to compare decoded
+media from Intercut and raw FFmpeg against an independent grader.
+
+Intercut's own code is licensed under [Apache-2.0](LICENSE).
+See [distribution and third-party licenses](docs/licensing.md).
 
 For design details see the [specification](SPEC.md), [roadmap](ROADMAP.md),
 [CLI option ledger](LEDGER.md), [probed option tables](surface/SURFACE.md)
