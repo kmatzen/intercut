@@ -9,6 +9,10 @@ cp "$root"/wasm/{roundtrip.mjs,async-roundtrip.mjs,browser.mjs,consumer.mts} "$w
 cd "$work"
 echo '{"private":true,"type":"module"}' >package.json
 npm install --offline --ignore-scripts --no-audit --no-fund "$package"
+cmp "$root/LICENSE" node_modules/@kmatzen/intercut/LICENSE
+test -s node_modules/@kmatzen/intercut/COPYING.LGPLv2.1
+test -s node_modules/@kmatzen/intercut/EMSCRIPTEN-LICENSE
+node -e 'require("node:assert/strict").equal(require("./node_modules/@kmatzen/intercut/package.json").license, "Apache-2.0")'
 node --input-type=module <<'JS'
 import init from '@kmatzen/intercut';
 import {roundtrip} from './roundtrip.mjs';

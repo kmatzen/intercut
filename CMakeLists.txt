@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(ffir_video VERSION 0.3.0 LANGUAGES C)
+project(ffir_video VERSION 0.4.0 LANGUAGES C)
 include(GNUInstallDirs)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(FFIR_AV REQUIRED IMPORTED_TARGET libavformat libavcodec libavutil libswscale)
@@ -22,6 +22,7 @@ install(FILES "${CMAKE_CURRENT_BINARY_DIR}/ffir_videoConfig.cmake"
               "${CMAKE_CURRENT_BINARY_DIR}/ffir_videoConfigVersion.cmake"
         DESTINATION "${config_dir}")
 install(FILES c/ffir_video.h c/ffir_video.hpp DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(FILES LICENSE DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/ffir_video")
 option(FFIR_BUILD_TESTS "Build C++ consumer tests" OFF)
 if(FFIR_BUILD_TESTS)
   enable_language(CXX)

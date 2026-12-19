@@ -1,6 +1,7 @@
 """Smoke test the installed wheel without extras or the source tree."""
 
 import importlib.util
+from importlib.metadata import distribution
 import sys
 import tempfile
 from pathlib import Path
@@ -10,6 +11,10 @@ import intercut
 from ffmpeg_sdk import MediaSample, VideoReader, VideoWriter, device_types, from_dsl
 
 assert intercut.__version__ == ffmpeg_sdk.__version__
+package = distribution("intercut")
+assert package.metadata["License-Expression"] == "Apache-2.0"
+assert package.metadata["License-File"] == "LICENSE"
+assert package.read_text("licenses/LICENSE") == (Path(__file__).parents[1] / "LICENSE").read_text()
 assert intercut.__all__ == ffmpeg_sdk.__all__
 for name in ffmpeg_sdk.__all__:
     assert getattr(intercut, name) is getattr(ffmpeg_sdk, name), name
