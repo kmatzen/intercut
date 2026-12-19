@@ -228,6 +228,21 @@ describe single-frame latency, not pipelined throughput.
 
 ## Seeking and timing
 
+![The Sun blending with TESS at frame 42 and Earth replacing the right half of the spacecraft at frame 78](images/transitions.webp)
+
+In the [space montage](space.md), the dissolve starts at 1.5 seconds
+and the wipe starts at 3 seconds. At 24 fps, each half-second effect
+lasts 12 frames. Add six frames to each start to inspect the midpoint.
+
+```python
+import intercut as ff
+
+with ff.VideoReader("build/space/montage.mp4") as reader:
+    reader.build_index()
+    dissolve = reader[42]  # 1.75 s
+    wipe = reader[78]      # 3.25 s
+```
+
 `read()` returns a frame or None at EOF. `reader[n]` positions and consumes
 frame n. Slices yield a lazy sequence and move the same cursor. Without an index, backward
 seeks reopen the file and count decoded frames from the start. `build_index()` decodes separately

@@ -33,6 +33,30 @@ entry in `cuts-cpu.json`. It should point to frame 36 at 3/2 seconds.
 | Check an RGB intermediate | `lossless` | `rgb.mkv` stores the decoded RGB24 frames in FFV1. A second decode must match the original RGB SHA-256. The video-only writer uses a constant rate, falling back to 24 fps if unavailable. |
 | Run cut detection on NVIDIA hardware | `cuda` | `cuts-cuda.json` uses the same scoring function with NVDEC and CuPy. Only the per-frame score returns to the host. |
 
+## One edit, three outputs
+
+Here’s what happens when you give [montage.ff](montage.ff) three clips from
+[NASA’s Scientific Visualization Studio](../docs/space.md) and run the
+`storyboard` and `gif` recipes on the finished edit.
+
+![Eight frames in reading order show three views of the Sun, two of TESS and three of Earth.](../docs/images/storyboard.png)
+
+The storyboard samples eight of the 120 frames in the five-second edit.
+The samples skip both half-second transitions. Watch the GIF below or
+[seek to the midpoint of each transition](../docs/video.md#seeking-and-timing).
+
+| Pass 1 · Global palette | Pass 2 · Looping preview |
+| :---: | :---: |
+| ![Enlarged palette of solar pinks, dark space and Earth blues](../docs/images/palette.png) | ![Five-second GIF of solar activity, a TESS flyby and the rotating Earth](../docs/images/preview.gif) |
+
+Both passes [sample the same frames](gif/prepare.ff) at 10 fps and 320 pixels
+wide. [Pass one](gif/palette.ff) picks colors across all three shots and
+saves a 16×16 PNG, enlarged here. [Pass two](gif/encode.ff) reads that
+palette and dithers each frame to produce the 50-frame GIF.
+
+[Recreate this edit and see the source credits](../docs/space.md), or try the
+offline version below.
+
 ## Cut a highlight montage
 
 Run the [Python demo](montage.py) to generate three animated landscapes,

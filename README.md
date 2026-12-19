@@ -2,9 +2,11 @@
 
 Intercut builds, validates and runs FFmpeg pipelines. Write a media graph in Python or the `.ff` language, check it against your local FFmpeg build, then run it from the command line or embed it in a C application.
 
-Compare [C, Python, the .ff DSL and the CLI](examples/README.md#choose-an-interface) on the same two-pass GIF.
+[![The Sun, TESS and Earth at one, two and a half and four seconds in the edit](docs/images/shots.webp)](examples/README.md#one-edit-three-outputs)
 
-Render a [five-second highlight montage](examples/README.md#cut-a-highlight-montage) with `python -m examples.montage`. It generates three clips and a soundtrack, then edits them with [montage.ff](examples/montage.ff).
+[Watch the five-second montage](examples/README.md#one-edit-three-outputs) made with public-domain footage from NASA’s Scientific Visualization Studio. Compare the [C, Python, .ff and CLI versions](examples/README.md#choose-an-interface) of the two-pass GIF encoder.
+
+[Render the offline demo](examples/README.md#cut-a-highlight-montage) with `python -m examples.montage`. It generates three animated landscapes and a soundtrack, then edits them with the same [montage.ff](examples/montage.ff) graph.
 
 Try the [nine runnable media recipes](examples/README.md). Run `python -m examples.use_cases` from the checkout with the `frames` extra installed to generate a sample clip, a review proxy, a two-pass GIF, a storyboard, transcription audio and more.
 
@@ -304,15 +306,7 @@ for w, h, rgb in job.iter_frames(max_frames=10):
 
 ## How it works
 
-```
-  .ff language / Python API / ffmpeg CLI ──► Pipeline IR (JSON)
-                                                   │
-              ┌────────────────────┬───────────────┴───────────────┬────────────────────┐
-              ▼                    ▼                               ▼                    ▼
-       Validate (<2 ms)    Pre-flight (~25 ms)             CLI backend (default)  C libav* backend (c/)
-     types, enums, ranges   asks libav*: can this          compiles IR -> argv    libffir.a / ffir worker
-      from your ffmpeg        build run this?              typed progress/errors  direct mux & RGB24 frames
-```
+![Python, .ff and FFmpeg commands produce one JSON pipeline. Validate it locally, then run it with the FFmpeg CLI or native C backend.](docs/images/pipeline.svg)
 
 1. **Introspection (`tools/av_probe.c` + `tools/make_surface.py`)**: A small C probe linked against your installed `libav*` reads `AVOption` structs directly — capturing **11,412 rows across 1,793 objects** (including all 483 filters, which `ffmpeg -h full` omits), plus native types, defaults, numeric ranges, struct offsets, and enum constants.
 2. **Pipeline IR (`ir/ir.schema.json`)**: A serializable JSON contract modeling inputs, filter graphs, outputs, streams, mappings, and typed escape hatches (`raw_filter`, `raw_argv`).
