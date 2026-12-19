@@ -13,6 +13,23 @@ or a [moving inset](docs/timeline.md#animate-a-layer).
 
 ## Install & quick start
 
+### Homebrew CLI
+
+On macOS with the Xcode command line tools, tap this repository once.
+Homebrew installs FFmpeg, pkgconf and the CLI's Python environment.
+
+```sh
+brew tap kmatzen/intercut https://github.com/kmatzen/intercut.git
+brew install kmatzen/intercut/intercut
+intercut doctor --json
+```
+
+For the latest CLI including `intercut timeline`, use
+`brew install --HEAD kmatzen/intercut/intercut` in place of the stable install.
+For `import intercut` in your own Python environment, use pip.
+
+### Source checkout
+
 Use the checkout for the examples, timelines and keyframed overlays.
 The [v0.3.0 release files](docs/releases.md#install-from-github-releases)
 predate those timeline features. Python and the CLI ship as `intercut`.

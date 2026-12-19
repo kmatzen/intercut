@@ -1,0 +1,35 @@
+name: Homebrew
+
+on:
+  pull_request:
+    paths: ['Formula/**', '.github/workflows/homebrew.yml']
+  push:
+    branches: [main]
+    paths: ['Formula/**', '.github/workflows/homebrew.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [stable, head]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Tap the checked-out formula
+        run: brew tap kmatzen/intercut "$GITHUB_WORKSPACE"
+      - name: Install and test outside the source tree
+        working-directory: ${{ runner.temp }}
+        run: |
+          brew install ${{ matrix.version == 'head' && '--HEAD' || '' }} kmatzen/intercut/intercut
+          brew test kmatzen/intercut/intercut
+          if [[ "${{ matrix.version }}" == head ]]; then
+            intercut timeline --help
+          fi

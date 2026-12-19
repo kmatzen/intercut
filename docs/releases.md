@@ -34,6 +34,18 @@ checks both checksum manifests and publishes the artifacts to GitHub Releases.
 Keep the matching WebAssembly source, licenses and relinking instructions
 available for the life of the npm package.
 
+## Update the Homebrew tap
+
+Once the GitHub Release is public, download the source distribution and
+verify its SHA-256 against the release checksum manifest. Update the URL
+and digest in [the formula](../Formula/intercut.rb) in a follow-up PR.
+Check the Python resources against the new package requirements. The
+[Homebrew workflow](../.github/workflows/homebrew.yml) installs stable and
+`--HEAD` from the proposed tap on macOS and runs a native FFV1 render.
+The HEAD build follows upstream main. Users can follow the
+[CLI instructions](../README.md#homebrew-cli) or update an existing stable
+installation with `brew update && brew upgrade kmatzen/intercut/intercut`.
+
 ## Registry authentication
 
 - [PyPI trusted publishing](https://pypi.org/manage/account/publishing/):
