@@ -2477,6 +2477,7 @@ class _Evaluator:
             base = self._require_stream(args_all[0], "video", call, source)
             top = self._require_stream(args_all[1], "video", call, source)
             clean_kw = {k: _as_ffmpeg_val(v) for k, v in kw_args.items()}
+            sync = clean_kw.pop("sync", None)
             if self.static_check:
                 _validate_filter_against_surface(
                     "overlay",
@@ -2487,7 +2488,12 @@ class _Evaluator:
                     col=call.col,
                     surface=self._get_surface(),
                 )
-            return self.graph.overlay(base, top, **clean_kw)
+            try:
+                return self.graph.overlay(base, top, sync=sync, **clean_kw)
+            except ValueError as exc:
+                raise DSLTypeError(
+                    str(exc), source=source, line=call.line, col=call.col
+                ) from exc
 
         if name in ("hstack", "vstack", "xstack", "amix", "concat"):
             args_all = ([piped, *pos_args]) if piped is not None else pos_args

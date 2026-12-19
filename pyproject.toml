@@ -1,12 +1,14 @@
 [build-system]
-requires = ["hatchling>=1.25"]
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
 name = "intercut"
-version = "0.3.0"
+version = "0.4.0"
 description = "Intercut builds, validates and runs FFmpeg pipelines from Python, C and the .ff language."
 readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 requires-python = ">=3.10"
 dependencies = [
     "jsonschema>=4.20",

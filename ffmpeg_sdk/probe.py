@@ -24,6 +24,8 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from ffmpeg_sdk._diagnostics import diagnostic
+
 
 @dataclasses.dataclass(frozen=True)
 class MediaInfo:
@@ -154,11 +156,32 @@ def _probe_result(p: Path, res: subprocess.CompletedProcess) -> MediaInfo:
     )
 
 
+def _input_error(errors, diagnostics, code, where, reason, hint, actual, expected):
+    message = f"{where}: {reason}"
+    errors.append(message)
+    if diagnostics is not None:
+        diagnostics.append(diagnostic(code, "input", where, message, hint, actual, expected))
+
+
+def _probe_error(errors, diagnostics, fid, path, exc):
+    _input_error(
+        errors,
+        diagnostics,
+        "probe_failed",
+        f"inputs[{fid}]",
+        str(exc),
+        "Check the file with ffprobe and replace unreadable media before retrying.",
+        str(path),
+        "readable media",
+    )
+
+
 def _check_selector(
     where: str,
     sel: dict[str, Any],
     probed: dict[str, MediaInfo],
     errors: list[str],
+    diagnostics: list[dict] | None,
 ) -> None:
     fid = sel.get("file", "in0")
     info = probed.get(fid)
@@ -169,18 +192,29 @@ def _check_selector(
         media = sel.get("media", "video")
         idx = int(sel.get("index", 0))
         have = info.count_for(media)
-        if idx >= have:
-            errors.append(
-                f"{where}: selects {media} track #{idx} from {fid} ({info.path}), "
-                f"which has {have} {media} track(s)"
-            )
+        label = f"{media} track"
     elif kind in ("index", "stream_index"):
         idx = int(sel.get("index", 0))
-        if idx >= info.total_streams:
-            errors.append(
-                f"{where}: selects stream #{idx} from {fid} ({info.path}), "
-                f"which has {info.total_streams} stream(s)"
-            )
+        have = info.total_streams
+        label = "stream"
+    else:
+        return
+    if idx >= have:
+        hint = (
+            f"Select index 0 through {have - 1} for {label}s on {fid}."
+            if have
+            else f"Use an input that has {label}s or omit this mapping if optional."
+        )
+        _input_error(
+            errors,
+            diagnostics,
+            "stream_unavailable",
+            where,
+            f"selects {label} #{idx} from {fid} ({info.path}), which has {have} {label}(s)",
+            hint,
+            idx,
+            {"index_min": 0, "index_exclusive_max": have},
+        )
 
 
 def check_inputs(
@@ -188,28 +222,30 @@ def check_inputs(
     *,
     ffprobe: str = "ffprobe",
     require_exists: bool = True,
+    diagnostics: list[dict] | None = None,
 ) -> tuple[list[str], dict[str, MediaInfo]]:
     """Validate an IR pipeline against the real input files on disk.
 
     Returns `(errors, probed_by_input_id)`. Non-local URLs (e.g. `udp://`, `http://`,
-    `pipe:`, `lavfi`, `%04d`) are skipped cleanly.
+    `pipe:`, `lavfi`, `%04d`) are skipped cleanly. If supplied, `diagnostics` receives structured
+    errors in the same order as the messages.
     """
     errors: list[str] = []
     probed: dict[str, MediaInfo] = {}
 
-    for fid, p in _local_inputs(ir, errors, require_exists):
+    for fid, p in _local_inputs(ir, errors, require_exists, diagnostics):
         try:
             info = probe_info(p, ffprobe=ffprobe)
         except RuntimeError as exc:
-            errors.append(f"inputs[{fid}]: {exc}")
+            _probe_error(errors, diagnostics, fid, p, exc)
             continue
         probed[fid] = info
 
-    _check_streams(ir, probed, errors)
+    _check_streams(ir, probed, errors, diagnostics)
     return errors, probed
 
 
-def _local_inputs(ir, errors, require_exists=True):
+def _local_inputs(ir, errors, require_exists=True, diagnostics=None):
     for inp in ir.get("inputs", []):
         fid = inp.get("id", "in0")
         url = inp.get("url", "")
@@ -219,12 +255,21 @@ def _local_inputs(ir, errors, require_exists=True):
         p = Path(url)
         if not p.exists():
             if require_exists:
-                errors.append(f"inputs[{fid}]: file not found: {url}")
+                _input_error(
+                    errors,
+                    diagnostics,
+                    "input_missing",
+                    f"inputs[{fid}]",
+                    f"file not found: {url}",
+                    "Check the input path relative to the calling directory.",
+                    url,
+                    "existing file",
+                )
             continue
         yield fid, p
 
 
-def _check_streams(ir, probed, errors):
+def _check_streams(ir, probed, errors, diagnostics=None):
     for inp in ir.get("inputs", []):
         fid = inp.get("id", "in0")
         info = probed.get(fid)
@@ -234,9 +279,15 @@ def _check_streams(ir, probed, errors):
         if "at" in sk and info.duration is not None:
             seek_s = parse_seconds(sk["at"])
             if seek_s is not None and seek_s >= info.duration:
-                errors.append(
-                    f"inputs[{fid}].seek.at: seeks to {seek_s:g}s, past input duration "
-                    f"({info.duration:.2f}s) of {info.path}"
+                _input_error(
+                    errors,
+                    diagnostics,
+                    "seek_out_of_range",
+                    f"inputs[{fid}].seek.at",
+                    f"seeks to {seek_s:g}s, past input duration ({info.duration:.2f}s) of {info.path}",
+                    "Move the input seek before the end of the file.",
+                    seek_s,
+                    {"seconds_exclusive_max": info.duration},
                 )
 
     for g in ir.get("graphs", []):
@@ -244,7 +295,11 @@ def _check_streams(ir, probed, errors):
         for node in g.get("nodes", []):
             if node.get("kind") == "decode" and node.get("select"):
                 _check_selector(
-                    f"graph {gid}/{node.get('id', '?')}", node["select"], probed, errors
+                    f"graph {gid}/{node.get('id', '?')}",
+                    node["select"],
+                    probed,
+                    errors,
+                    diagnostics,
                 )
 
     for oi, out in enumerate(ir.get("outputs", [])):
@@ -253,7 +308,9 @@ def _check_streams(ir, probed, errors):
             if m.get("negate"):
                 continue
             if m.get("select"):
-                _check_selector(f"outputs[{oi}].mappings[{mi}]", m["select"], probed, errors)
+                _check_selector(
+                    f"outputs[{oi}].mappings[{mi}]", m["select"], probed, errors, diagnostics
+                )
         for si, st in enumerate(out.get("streams", [])):
             src = st.get("source") or {}
             sel = src.get("select")
@@ -262,4 +319,4 @@ def _check_streams(ir, probed, errors):
             media = sel.get("media") if sel.get("kind") == "media" else st.get("media")
             if media and pol.get(media) == "disable":
                 continue
-            _check_selector(f"outputs[{oi}].streams[{si}]", sel, probed, errors)
+            _check_selector(f"outputs[{oi}].streams[{si}]", sel, probed, errors, diagnostics)

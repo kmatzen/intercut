@@ -14,6 +14,7 @@ from pathlib import Path
 from threading import Event
 from typing import Any
 
+from ffmpeg_sdk import _diagnostics
 from ffmpeg_sdk._engine import bind_engine_paths, ensure_ffir, ensure_probe, ensure_surface
 from ffmpeg_sdk.application import ApplicationResult, Bindings, Callback, execute
 from ffmpeg_sdk.probe import MediaInfo, check_inputs
@@ -53,6 +54,7 @@ class CheckReport:
     probed_inputs: dict[str, MediaInfo] = dataclasses.field(default_factory=dict)
     preflight_ms: float = 0.0
     gaps: list[str] = dataclasses.field(default_factory=list)
+    diagnostics: list[dict[str, Any]] = dataclasses.field(default_factory=list)
 
     @property
     def errors(self) -> list[str]:
@@ -212,7 +214,9 @@ class Pipeline:
             errors = validate_ir.errors(validate_ir.validator(), self._ir)
             if not errors:
                 errors = validate_ir.cross_ref_checks(self._ir)
-            report = CheckReport(ok=not errors, schema_errors=errors)
+            report = CheckReport(
+                ok=not errors, schema_errors=errors, diagnostics=_diagnostics.schema_errors(errors)
+            )
             if errors and raise_on_error:
                 raise ValidationError(report)
             return report
@@ -227,7 +231,8 @@ class Pipeline:
         )
 
         surface = validate_surface.Surface(ensure_surface())
-        surface_errs, surface_notes = validate_surface.validate(self._ir, surface)
+        missing: dict[int, tuple[str, str, str]] = {}
+        surface_errs, surface_notes = validate_surface.validate(self._ir, surface, missing=missing)
 
         if strict_gaps:
             for g in self.gaps:
@@ -237,6 +242,8 @@ class Pipeline:
                         f"CLI option {tok!r} is not recognized by this ffmpeg build"
                     )
 
+        diagnostics = _diagnostics.schema_errors(schema_errs)
+        diagnostics.extend(_diagnostics.surface_errors(surface_errs, missing))
         pf_errs: list[str] = []
         pf_ms = 0.0
         if preflight and not schema_errs:
@@ -250,13 +257,15 @@ class Pipeline:
                 for comp, reason in verdict.checks:
                     if reason != "ok":
                         pf_errs.append(f"{comp}: {reason}")
+                        diagnostics.append(_diagnostics.preflight_error(comp, pf_errs[-1]))
                 if not pf_errs and verdict.detail:
                     pf_errs.append(verdict.detail)
+                    diagnostics.append(_diagnostics.preflight_error("probe", verdict.detail))
 
         in_errs: list[str] = []
         probed_in: dict[str, MediaInfo] = {}
         if probe_inputs and not schema_errs:
-            in_errs, probed_in = check_inputs(self._ir)
+            in_errs, probed_in = check_inputs(self._ir, diagnostics=diagnostics)
 
         ok = not (schema_errs or surface_errs or pf_errs or in_errs)
         report = CheckReport(
@@ -269,6 +278,7 @@ class Pipeline:
             probed_inputs=probed_in,
             preflight_ms=pf_ms,
             gaps=list(self.gaps),
+            diagnostics=diagnostics,
         )
         if not ok and raise_on_error:
             raise ValidationError(report)

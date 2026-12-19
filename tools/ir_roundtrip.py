@@ -1029,6 +1029,16 @@ def parse(argv: list[str]) -> tuple[dict, list[str]]:
                     f"{base} is the {key} knob spelled by this codec; the IR "
                     "records the spelling so the encoder's own name survives"
                 )
+        elif seen_input and i + 1 < len(argv) and (
+            base == "-pix_fmt"
+            or (base == "-enc_time_base" and argv[i + 1] in ("filter", "demux"))
+            or (base == "-fps_mode" and argv[i + 1] == "passthrough")
+        ):
+            # CLI stream properties are not encoder-private AVOptions.
+            v = val()
+            owner = stream_for(media)
+            owner[base[1:]] = v
+            record_written(owner, tok, v)
         elif base in (
             "-r",
             "-fpsmax",
@@ -1351,6 +1361,10 @@ def emit(ir: dict) -> list[str]:
             )
             if chain:
                 out += ["-af" if media == "audio" else "-vf", chain]
+            if not written:
+                for key in ("enc_time_base", "fps_mode"):
+                    if key in s:
+                        out += [f"-{key}{sfx}", str(s[key])]
             if not written and "frames" in s:
                 out += [f"-frames{sfx}", str(s["frames"])]
             if not written and "force_key_frames" in s:

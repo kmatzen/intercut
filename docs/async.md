@@ -2,7 +2,7 @@
 
 Use a [source checkout](../README.md#install--quick-start) with Python
 3.10+ or [build the JavaScript package](../wasm/README.md#asynchronous-frame-inspection).
-The v0.3.0 release predates these APIs. The Python snippets here use the standard
+These APIs require v0.4.0 or newer. The Python snippets here use the standard
 library and the base SDK. You can keep using synchronous graphs and `.ff`
 programs.
 

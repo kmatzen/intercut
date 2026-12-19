@@ -104,15 +104,17 @@ async def _invoke(
 async def _validate(job, probe_inputs):
     report = await asyncio.to_thread(job.check, raise_on_error=False)
     if probe_inputs and not report.schema_errors:
-        errors, probed = report.input_errors, report.probed_inputs
-        targets = await asyncio.to_thread(lambda: list(probe._local_inputs(job._ir, errors)))
+        errors, probed, diagnostics = report.input_errors, report.probed_inputs, report.diagnostics
+        targets = await asyncio.to_thread(
+            lambda: list(probe._local_inputs(job._ir, errors, diagnostics=diagnostics))
+        )
         for fid, path in targets:
             res = await _invoke(probe._probe_args(path))
             try:
                 probed[fid] = probe._probe_result(path, res)
             except RuntimeError as exc:
-                errors.append(f"inputs[{fid}]: {exc}")
-        probe._check_streams(job._ir, probed, errors)
+                probe._probe_error(errors, diagnostics, fid, path, exc)
+        probe._check_streams(job._ir, probed, errors, diagnostics)
         report.ok = report.ok and not errors
     if not report.ok:
         raise ValidationError(report)

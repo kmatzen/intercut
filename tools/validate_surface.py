@@ -246,7 +246,9 @@ def _split_assignment(text: str) -> tuple[str, str]:
     return text, ""
 
 
-def validate(doc: dict, surface: Surface) -> tuple[list[str], list[str]]:
+def validate(
+    doc: dict, surface: Surface, *, missing: dict[int, tuple[str, str, str]] | None = None
+) -> tuple[list[str], list[str]]:
     """Every codec, filter, and file option the IR names, checked against the surface.
 
     File-level vocabulary is assembled on first use: a pipeline that only sets stream
@@ -257,6 +259,12 @@ def validate(doc: dict, surface: Surface) -> tuple[list[str], list[str]]:
 
     def opts_for(kind: str, name: str) -> dict:
         return surface.file_options(kind, name)
+
+    def unavailable(where: str, location: str, kind: str, name: str) -> None:
+        # Keep the original error strings for callers of the standalone validator.
+        if missing is not None:
+            missing[len(out)] = (location, kind, name)
+        out.append(f"{where}: no {kind} named {name!r}" + _suggest(surface, kind, name))
 
     for i, inp in enumerate(doc.get("inputs", [])):
         for k, v in (inp.get("options") or {}).items():
@@ -291,10 +299,8 @@ def validate(doc: dict, surface: Surface) -> tuple[list[str], list[str]]:
                 continue
             enc = surface.lookup("encoder", codec)
             if enc is None:
-                out.append(
-                    f"outputs[{o}].streams[{j}]: no encoder named {codec!r}"
-                    + _suggest(surface, "encoder", codec)
-                )
+                where = f"outputs[{o}].streams[{j}]"
+                unavailable(where, f"{where}.codec", "encoder", codec)
                 continue
             for k, v in (st.get("options") or {}).items():
                 where = f"outputs[{o}].streams[{j}] ({codec}): {k}"
@@ -314,20 +320,16 @@ def validate(doc: dict, surface: Surface) -> tuple[list[str], list[str]]:
             if kind == "filter":
                 name = node["filter"]
                 if not surface.exists("filter", name):
-                    out.append(
-                        f"graph {g['id']}: no filter named {name!r}"
-                        + _suggest(surface, "filter", name)
-                    )
+                    where = f"graph {g['id']}"
+                    unavailable(where, f"{where}/{node['id']}.filter", "filter", name)
                     continue
                 obj = surface.lookup("filter", name)
                 obj_name = name
             elif kind == "encode":
                 codec = node["codec"]
                 if not surface.exists("encoder", codec):
-                    out.append(
-                        f"graph {g['id']}: no encoder named {codec!r}"
-                        + _suggest(surface, "encoder", codec)
-                    )
+                    where = f"graph {g['id']}"
+                    unavailable(where, f"{where}/{node['id']}.codec", "encoder", codec)
                     continue
                 obj = surface.lookup("encoder", codec)
                 obj_name = codec

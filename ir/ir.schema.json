@@ -991,7 +991,7 @@
         "sample_fmt": { "type": "string" },
         "aspect": { "type": "string" },
         "time_base": { "type": "string", "pattern": "^\\d+:\\d+$" },
-        "enc_time_base": { "type": "string", "pattern": "^-?\\d+:\\d+$" },
+        "enc_time_base": { "type": "string", "pattern": "^(-?\\d+:\\d+|filter|demux)$" },
         "ts_scale": { "type": "string" },
         "tag": { "type": "string" },
         "profile": { "type": "string" },

@@ -6,16 +6,30 @@ tagged source with CMake. Do not install the unrelated PyPI project
 `ffmpeg-sdk`. Use a fresh environment when upgrading from a GitHub wheel
 that used that distribution name.
 
+## Changes in v0.4.0
+
+- [Choose a primary video clock](sync.md), inspect [timelines and keyframes](timeline.md)
+  and check saved frame timestamps with `intercut verify`.
+- [Repair invalid plans](diagnostics.md) with JSON diagnostics. Replay the
+  [agent benchmark](../benchmarks/agents/README.md) from a checkout.
+- [Run asynchronous jobs](async.md), cancel renders and process frames
+  with Python asyncio or the browser and Node reader worker.
+- [Apache-2.0](licensing.md) covers Intercut's original code. Third-party
+  components retain their own licenses.
+
+Existing raw overlays use the same FFmpeg defaults. New explicit policies can
+write `enc_time_base: "filter"` into saved plans. Use v0.4.0 or newer to
+validate and run those plans.
+
 ## Install from GitHub Releases
 
 These commands use the exact release files, including when registry
 publication is pending. Install the [FFmpeg prerequisites](../README.md#install--quick-start)
-first. The v0.3.0 wheel predates timeline inspection and keyframed overlays.
-Use the checkout for those features and for the `examples` modules.
+first. Use the checkout for the `examples` modules.
 
 ```sh
-python -m pip install https://github.com/kmatzen/intercut/releases/download/v0.3.0/intercut-0.3.0-py3-none-any.whl
-npm install https://github.com/kmatzen/intercut/releases/download/v0.3.0/kmatzen-intercut-0.3.0.tgz
+python -m pip install https://github.com/kmatzen/intercut/releases/download/v0.4.0/intercut-0.4.0-py3-none-any.whl
+npm install https://github.com/kmatzen/intercut/releases/download/v0.4.0/kmatzen-intercut-0.4.0.tgz
 ```
 
 ## Build and verify
@@ -71,7 +85,7 @@ After a partial success retry only the missing destination. Registry versions
 are immutable.
 
 ```sh
-gh workflow run publish.yml --ref main -f tag=v0.3.0 -f registry=all
+gh workflow run publish.yml --ref main -f tag=v0.4.0 -f registry=all
 python -m pip index versions intercut
-npm view @kmatzen/intercut@0.3.0 version --registry=https://registry.npmjs.org
+npm view @kmatzen/intercut@0.4.0 version --registry=https://registry.npmjs.org
 ```

@@ -13,6 +13,7 @@ from functools import lru_cache
 from html import escape
 from pathlib import Path
 
+from ffmpeg_sdk._sync import primary_overlays
 from ffmpeg_sdk.keyframes import Keyframes, bind
 
 
@@ -378,6 +379,7 @@ def _selectors(sel, info):
 
 
 def _resolve_graph(graph, source):
+    primary = primary_overlays(graph)
     nodes = {n["id"]: n for n in graph["nodes"]}
     parents = defaultdict(list)
     for link in graph["links"]:
@@ -395,6 +397,9 @@ def _resolve_graph(graph, source):
             node = nodes[node_id]
             if node["kind"] == "decode":
                 return source(node["select"])
+            # The clock branch samples the composite. It adds no visible layer.
+            if node_id in primary:
+                return visit(primary[node_id], 0)
             links = sorted(parents[node_id])
             # The palette is a lookup table. Its stream duration does not set GIF time.
             if node.get("filter") == "paletteuse":
@@ -427,6 +432,13 @@ def _resolve_graph(graph, source):
                         clips=tuple(replace(c, layers=c.layers + (layer,)) for c in part.clips),
                     )
             result = _filter(name, options, inputs, pad)
+            if name == "overlay" and node_id in primary.values():
+                # The exact last frame PTS requires decoding. Mark the held
+                # interval without inventing a later source timestamp.
+                stop = inputs[1].end
+                if stop is not None and result.end is not None and stop < result.end:
+                    hold = Effect("hold inset", max(result.start, stop), result.end)
+                    result = replace(result, effects=result.effects + (hold,))
             if len(inputs) > 1:
                 # Segment placement shifts upstream clocks, but the combining
                 # node itself runs at the assembled output PTS.

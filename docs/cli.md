@@ -99,8 +99,11 @@ Check the process status first. Capture stdout and stderr separately.
 | `doctor --json` | Tool paths and development library versions | Missing entries are `null`. |
 | `caps --json` | Installed components grouped by kind | Run `intercut caps` for valid `--kind` names. |
 | `check --json` | Validation report | `schema_errors` for plan structure, `surface_errors` for options, `preflight_errors` for FFmpeg compatibility and `input_errors` for probed files. |
+| [`verify --json`](sync.md) | Frame count and timing measurements | Inspect `errors` for a failed assertion and its location. |
 | `compile --json` | Argument array beginning with `ffmpeg` | A validation failure returns an error object. Pass successful arrays directly to a subprocess API. |
 | `run --quiet --json` | Receipt with `ok`, `exit_codes`, `files`, `seconds` and `argvs` | Inspect `error` and `partial` when present. Leave existing files intact. |
+
+See [structured diagnostics](diagnostics.md) for machine-readable repair hints.
 
 For example, this check intentionally requests audio from the silent test
 clip. It exits with status 1 and lists the missing track in `input_errors`.

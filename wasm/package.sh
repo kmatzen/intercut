@@ -18,12 +18,14 @@ for flag in GPL NONFREE VERSION3; do
 done
 glue=("$root"/wasm/{video.d.mts,async.d.mts,async.mjs,reader-worker.mjs,README.md})
 cp "$out"/video.{mjs,wasm} "${glue[@]}" "$pkg/"
+cp "$root/LICENSE" "$pkg/"
 cp "$src/COPYING.LGPLv2.1" "$pkg/"
 cp "$emscripten/LICENSE" "$pkg/EMSCRIPTEN-LICENSE"
 cat >"$pkg/package.json" <<JSON
 {
   "name": "@kmatzen/intercut",
   "version": "$version",
+  "license": "Apache-2.0",
   "type": "module",
   "publishConfig": {"access": "public"},
   "keywords": ["ffmpeg", "wasm", "video", "intercut"],
@@ -39,7 +41,7 @@ cat >"$pkg/package.json" <<JSON
   },
   "files": [
     "video.mjs", "video.wasm", "video.d.mts", "async.mjs", "async.d.mts",
-    "reader-worker.mjs", "COPYING.LGPLv2.1", "EMSCRIPTEN-LICENSE"
+    "reader-worker.mjs", "LICENSE", "COPYING.LGPLv2.1", "EMSCRIPTEN-LICENSE"
   ]
 }
 JSON
@@ -59,7 +61,8 @@ else
 fi
 cp "$root"/c/{ffir_video.c,ffir_video.h,ffir_video.hpp,ffir_scale.h} "$work/c/"
 cp "$root"/wasm/{build.sh,bindings.cpp} "${glue[@]}" "$work/wasm/"
-tar -czf "$dist/intercut-wasm-source-$version.tar.gz" -C "$work" c wasm ffmpeg
+cp "$root/LICENSE" "$pkg/EMSCRIPTEN-LICENSE" "$work/"
+tar -czf "$dist/intercut-wasm-source-$version.tar.gz" -C "$work" LICENSE EMSCRIPTEN-LICENSE c wasm ffmpeg
 (
     cd "$dist"
     checksum=(sha256sum)
