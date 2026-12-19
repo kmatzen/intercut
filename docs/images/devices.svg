@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 226" width="960" height="226" font-family="DejaVu Sans,sans-serif">
+  <title>CPU and CUDA cut detection with DLPack</title>
+  <rect width="960" height="226" rx="14" fill="#101726"/>
+  <text x="23" y="88" font-size="21" fill="#8cc7ff">CPU</text>
+  <rect x="90" y="52" width="185" height="56" rx="8" fill="#202e46"/>
+  <text x="111" y="87" font-size="20" fill="#f4f8ff">CPU decode</text>
+  <rect x="418" y="52" width="240" height="56" rx="8" fill="#202e46"/>
+  <text x="439" y="87" font-size="20" fill="#f4f8ff">NumPy RGB grid</text>
+  <rect x="772" y="52" width="162" height="56" rx="8" fill="#202e46"/>
+  <text x="793" y="87" font-size="20" fill="#f4f8ff">CPU score</text>
+  <text x="297" y="68" font-size="18" fill="#8cc7ff">DLPack</text>
+  <path d="M275 82 L413 82" fill="none" stroke="#8cc7ff" stroke-width="2"/>
+  <path d="M403 75l10 7-10 7" stroke="#8cc7ff" stroke-width="2" fill="none"/>
+  <text x="680" y="68" font-size="18" fill="#8cc7ff">mean</text>
+  <path d="M658 82 L767 82" fill="none" stroke="#8cc7ff" stroke-width="2"/>
+  <path d="M757 75l10 7-10 7" stroke="#8cc7ff" stroke-width="2" fill="none"/>
+  <text x="23" y="178" font-size="21" fill="#75dfcf">GPU</text>
+  <rect x="90" y="142" width="185" height="56" rx="8" fill="#202e46"/>
+  <text x="111" y="177" font-size="20" fill="#f4f8ff">NVDEC</text>
+  <rect x="418" y="142" width="240" height="56" rx="8" fill="#202e46"/>
+  <text x="439" y="177" font-size="20" fill="#f4f8ff">CuPy RGB grid</text>
+  <rect x="772" y="142" width="162" height="56" rx="8" fill="#202e46"/>
+  <text x="793" y="177" font-size="20" fill="#f4f8ff">CPU score</text>
+  <text x="297" y="158" font-size="18" fill="#75dfcf">DLPack</text>
+  <path d="M275 172 L413 172" fill="none" stroke="#75dfcf" stroke-width="2"/>
+  <path d="M403 165l10 7-10 7" stroke="#75dfcf" stroke-width="2" fill="none"/>
+  <text x="680" y="158" font-size="18" fill="#75dfcf">mean</text>
+  <path d="M658 172 L767 172" fill="none" stroke="#75dfcf" stroke-width="2"/>
+  <path d="M757 165l10 7-10 7" stroke="#75dfcf" stroke-width="2" fill="none"/>
+</svg>

@@ -348,6 +348,13 @@ with ff.VideoReader("source.mkv") as reader, ff.VideoWriter(
 print(result.video, result.audio, result.cancelled)
 ```
 
+![Original Earth frame on the left and the inverted RGB output on the right](images/grade.webp)
+
+With the [space montage](space.md) as input, frame 96 shows Earth against
+black. The `grade` callback turns the background white and sends the
+inverted frame to `encode`. The separate `monitor` branch receives the
+original sample at four seconds.
+
 The source factory returns an iterable of retained frames or
 `ff.MediaSample(data, timestamp, media)` objects. Supply timestamps as
 `Fraction` seconds on a common clock or `None` when unknown. Video transforms

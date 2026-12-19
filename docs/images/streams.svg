@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 245" width="960" height="245" font-family="DejaVu Sans,sans-serif">
+  <title>The two streams reported by audit and their derived files</title>
+  <rect width="960" height="245" rx="14" fill="#101726"/>
+  <text x="30" y="38" font-size="22" fill="#f4f8ff">montage.mp4  ·  5 seconds</text>
+  <rect x="30" y="62" width="405" height="74" rx="9" fill="#202e46"/>
+  <rect x="524" y="62" width="405" height="74" rx="9" fill="#202e46"/>
+  <text x="49" y="92" font-size="21" fill="#8cc7ff">H.264   ·   120 frames</text>
+  <text x="49" y="119" font-size="18" fill="#f4f8ff">640 × 360   /   24 fps   /   8-bit BT.709</text>
+  <text x="544" y="92" font-size="21" fill="#8cc7ff">proxy.mp4</text>
+  <text x="544" y="119" font-size="18" fill="#f4f8ff">160 × 90   /   H.264 + AAC</text>
+  <path d="M436 99 L515 99" fill="none" stroke="#8cc7ff" stroke-width="2"/>
+  <path d="M506 92l10 7-10 7" stroke="#8cc7ff" stroke-width="2" fill="none"/>
+  <rect x="30" y="152" width="405" height="74" rx="9" fill="#202e46"/>
+  <rect x="524" y="152" width="405" height="74" rx="9" fill="#202e46"/>
+  <text x="49" y="182" font-size="21" fill="#75dfcf">AAC   ·   mono</text>
+  <text x="49" y="209" font-size="18" fill="#f4f8ff">48 kHz   /   1 channel</text>
+  <text x="544" y="182" font-size="21" fill="#75dfcf">speech.wav</text>
+  <text x="544" y="209" font-size="18" fill="#f4f8ff">16 kHz   /   mono   /   16-bit PCM</text>
+  <path d="M436 189 L515 189" fill="none" stroke="#75dfcf" stroke-width="2"/>
+  <path d="M506 182l10 7-10 7" stroke="#75dfcf" stroke-width="2" fill="none"/>
+  <path d="M435 189 H470 V100" fill="none" stroke="#75dfcf" stroke-width="2"/>
+  <path d="M463 110l7 -10 7 10" fill="none" stroke="#75dfcf" stroke-width="2"/>
+</svg>

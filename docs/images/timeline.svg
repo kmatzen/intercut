@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 257" width="960" height="257" font-family="DejaVu Sans,sans-serif">
+  <title>Three two-second clips overlap for half a second at each transition</title>
+  <rect width="960" height="257" rx="14" fill="#101726"/>
+  <path d="M130 51 L130 225" fill="none" stroke="#39475b" stroke-width="2"/>
+  <text x="119" y="34" font-size="18" fill="#f4f8ff">0 s</text>
+  <path d="M208 51 L208 225" fill="none" stroke="#39475b" stroke-width="2"/>
+  <path d="M286 51 L286 225" fill="none" stroke="#39475b" stroke-width="2"/>
+  <text x="275" y="34" font-size="18" fill="#f4f8ff">1 s</text>
+  <path d="M364 51 L364 225" fill="none" stroke="#39475b" stroke-width="2"/>
+  <path d="M442 51 L442 225" fill="none" stroke="#39475b" stroke-width="2"/>
+  <text x="431" y="34" font-size="18" fill="#f4f8ff">2 s</text>
+  <path d="M520 51 L520 225" fill="none" stroke="#39475b" stroke-width="2"/>
+  <path d="M598 51 L598 225" fill="none" stroke="#39475b" stroke-width="2"/>
+  <text x="587" y="34" font-size="18" fill="#f4f8ff">3 s</text>
+  <path d="M676 51 L676 225" fill="none" stroke="#39475b" stroke-width="2"/>
+  <path d="M754 51 L754 225" fill="none" stroke="#39475b" stroke-width="2"/>
+  <text x="743" y="34" font-size="18" fill="#f4f8ff">4 s</text>
+  <path d="M832 51 L832 225" fill="none" stroke="#39475b" stroke-width="2"/>
+  <path d="M910 51 L910 225" fill="none" stroke="#39475b" stroke-width="2"/>
+  <text x="899" y="34" font-size="18" fill="#f4f8ff">5 s</text>
+  <text x="33" y="88" font-size="21" fill="#f4f8ff">Dawn</text>
+  <rect x="130" y="58" width="312" height="46" rx="6" fill="#ffacc4"/>
+  <text x="234" y="88" font-size="20" fill="#101726">0 – 2 s</text>
+  <text x="33" y="146" font-size="21" fill="#f4f8ff">Day</text>
+  <rect x="364" y="116" width="312" height="46" rx="6" fill="#75dfcf"/>
+  <text x="468" y="146" font-size="20" fill="#101726">1.5 – 3.5 s</text>
+  <text x="33" y="204" font-size="21" fill="#f4f8ff">Night</text>
+  <rect x="598" y="174" width="312" height="46" rx="6" fill="#8cc7ff"/>
+  <text x="702" y="204" font-size="20" fill="#101726">3 – 5 s</text>
+  <rect x="364" y="51" width="78" height="176" fill="#ffffff" fill-opacity=".09" stroke="#ffffff" stroke-dasharray="4 5"/>
+  <rect x="598" y="51" width="78" height="176" fill="#ffffff" fill-opacity=".09" stroke="#ffffff" stroke-dasharray="4 5"/>
+</svg>
