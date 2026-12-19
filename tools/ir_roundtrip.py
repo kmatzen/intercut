@@ -1324,6 +1324,10 @@ def emit(ir: dict) -> list[str]:
             # Spec-less muxer options stay spec-less: `-hls_time 4` scopes to the format.
             for k, v in sorted((o.get("options") or {}).items()):
                 out += [f"-{k}", str(v)]
+        # Graph outputs list concrete tracks in mapping order. Scope encoder
+        # settings per media ordinal, preserving original CLI option spellings.
+        counts = Counter(s.get("media") for s in o.get("streams", []))
+        ordinals = Counter()
         for s in o.get("streams", []):
             media = s.get("media")
             if not media:
@@ -1331,6 +1335,9 @@ def emit(ir: dict) -> list[str]:
                 if sel.get("kind") == "media":
                     media = sel.get("media")
             sfx = spec_suffix(media)
+            if media and counts[media] > 1 and ir.get("generator", {}).get("source") == "Graph":
+                sfx += f":{ordinals[media]}"
+                ordinals[media] += 1
             written = s.get("written") or []
             if "codec" in s:
                 out += [s.get("codec_spelling") or f"-c{sfx}", s["codec"]]

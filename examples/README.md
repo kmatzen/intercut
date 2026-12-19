@@ -1,5 +1,12 @@
 # Media recipes
 
+[Inspect streams and audio](#inspect-streams-and-audio) · [Compare pixels](#compare-pixels) ·
+[Preview a GIF](#one-edit-three-outputs) · [Build a mosaic](#build-a-mosaic) ·
+[Find cuts](#compare-cpu-and-gpu-detection)
+
+The gallery uses [public-domain NASA footage](../docs/space.md). The offline
+demo generates its own test pattern so you can run it without downloading anything.
+
 Run the [Python examples](use_cases.py) from the repository root. The default
 run creates three seconds of motion and audio, then processes the clip eight
 ways. It downloads no media. The CUDA example runs only when selected.
@@ -23,15 +30,77 @@ entry in `cuts-cpu.json`. It should point to frame 36 at 3/2 seconds.
 
 | Goal | Case | Output and SDK feature |
 | --- | --- | --- |
-| Inspect incoming media | `audit` | `audit.json` combines stream and container metadata with the first frame's bit depth, color interpretation and dynamic HDR flags. |
-| Make a review copy | `proxy` | `proxy.mp4` is a 160-pixel-wide H.264 preview with optional AAC. The validated pipeline in `proxy.json` records the input and output paths. |
-| Make a looping preview | `gif` | `palette.png` stores the global palette. A second graph uses it to encode `preview.gif` at 10 fps. |
-| Prepare speech for transcription | `speech` | `speech.wav` contains mono 16 kHz signed 16-bit PCM. The example imports an FFmpeg command with `from_cli()` and validates it against the input. |
-| Browse a long clip | `storyboard` | `storyboard.png` tiles eight frames selected by decoded frame number. `index/` holds a reusable presentation timestamp index. |
-| Find potential edits | `cuts` | `cuts-cpu.json` lists zero-based frame numbers, presentation times in seconds and mean absolute RGB changes on a sparse grid. NumPy imports each frame with DLPack. |
-| Cover a fixed lower third | `mask` | `masked.mkv` shows a Python pixel edit in a native pipeline. The worker retains video timing and encodes available audio to PCM. This fixed mask does no object tracking. |
-| Check an RGB intermediate | `lossless` | `rgb.mkv` stores the decoded RGB24 frames in FFV1. A second decode must match the original RGB SHA-256. The video-only writer uses a constant rate, falling back to 24 fps if unavailable. |
-| Run cut detection on NVIDIA hardware | `cuda` | `cuts-cuda.json` uses the same scoring function with NVDEC and CuPy. Only the per-frame score returns to the host. |
+| Inspect incoming media | [`audit`](#inspect-streams-and-audio) | `audit.json` combines stream and container metadata with the first frame's bit depth, color interpretation and dynamic HDR flags. |
+| Make a review copy | [`proxy`](#inspect-streams-and-audio) | `proxy.mp4` is a 160-pixel-wide H.264 preview with optional AAC. The validated pipeline in `proxy.json` records the input and output paths. |
+| Make a looping preview | [`gif`](#one-edit-three-outputs) | `palette.png` stores the global palette. A second graph uses it to encode `preview.gif` at 10 fps. |
+| Prepare speech for transcription | [`speech`](#inspect-streams-and-audio) | `speech.wav` contains mono 16 kHz signed 16-bit PCM. The example imports an FFmpeg command with `from_cli()` and validates it against the input. |
+| Browse a long clip | [`storyboard`](#one-edit-three-outputs) | `storyboard.png` tiles eight frames selected by decoded frame number. `index/` holds a reusable presentation timestamp index. |
+| Find potential edits | [`cuts`](#compare-cpu-and-gpu-detection) | `cuts-cpu.json` lists zero-based frame numbers, presentation times in seconds and mean absolute RGB changes on a sparse grid. NumPy imports each frame with DLPack. |
+| Cover a fixed lower third | [`mask`](#compare-pixels) | `masked.mkv` shows a Python pixel edit in a native pipeline. The worker retains video timing and encodes available audio to PCM. This fixed mask does no object tracking. |
+| Check an RGB intermediate | [`lossless`](#compare-pixels) | `rgb.mkv` stores the decoded RGB24 frames in FFV1. A second decode must match the original RGB SHA-256. The video-only writer uses a constant rate, falling back to 24 fps if unavailable. |
+| Run cut detection on NVIDIA hardware | [`cuda`](#compare-cpu-and-gpu-detection) | `cuts-cuda.json` uses the same scoring function with NVDEC and CuPy. Only the per-frame score returns to the host. |
+
+## Inspect streams and audio
+
+Run the recipes on the [five-second space edit](../docs/space.md) to follow
+along with the gallery. This command runs all eight CPU recipes.
+
+```sh
+python -m examples.use_cases --input build/space/montage.mp4 --output build/gallery
+```
+
+![The audit finds 640×360 H.264 video and mono 48 kHz AAC. The proxy keeps both streams and the WAV contains audio only.](../docs/images/streams.svg)
+
+Read `audit.json` before choosing an output. The `proxy` recipe keeps all
+five seconds and reduces each video dimension by a factor of four.
+The `speech` recipe takes just the AAC track and resamples it to mono
+16 kHz PCM. Here the audio is the demo's plucked melody.
+
+| Review copy at 2.5 s | Extracted audio from 0 to 5 s |
+| :---: | :---: |
+| ![TESS in the 160×90 proxy](../docs/images/proxy.png) | ![Waveform of evenly spaced notes fading out over the final half second](../docs/images/speech.png) |
+
+## Compare pixels
+
+![TESS before and after the mask callback covers the bottom third in black](../docs/images/mask.webp)
+
+**Mask.** Compare the bottom of the spacecraft in the original frame
+(left) and `masked.mkv` (right). The Python callback sets the last 120
+rows to black on every frame. The native pipeline handles timing and audio.
+
+![Earth in the source and the FFV1 decode, followed by a black difference image](../docs/images/lossless.webp)
+
+**Lossless.** From left to right, frame 96 shows the decoded source, the
+FFV1 round trip and the bitwise XOR of their RGB bytes. Black means every
+byte matches. The recipe hashes all 120 decoded frames to catch differences
+outside this sample. It checks video pixels only.
+
+For a branched graph, see the [application callback example](../docs/video.md#application-pipelines).
+It sends the original timestamps to a monitor and inverted pixels to a writer.
+
+## One edit, three outputs
+
+Here’s what happens when you give [montage.ff](montage.ff) three clips from
+[NASA’s Scientific Visualization Studio](../docs/space.md) and run the
+`storyboard` and `gif` recipes on the finished edit.
+
+![Eight frames in reading order show three views of the Sun, two of TESS and three of Earth.](../docs/images/storyboard.png)
+
+The storyboard samples eight of the 120 frames in the five-second edit.
+The samples skip both half-second transitions. Watch the GIF below or
+[seek to the midpoint of each transition](../docs/video.md#seeking-and-timing).
+
+| Pass 1 · Global palette | Pass 2 · Looping preview |
+| :---: | :---: |
+| ![Enlarged palette of solar pinks, dark space and Earth blues](../docs/images/palette.png) | ![Five-second GIF of solar activity, a TESS flyby and the rotating Earth](../docs/images/preview.gif) |
+
+Both passes [sample the same frames](gif/prepare.ff) at 10 fps and 320 pixels
+wide. [Pass one](gif/palette.ff) picks colors across all three shots and
+saves a 16×16 PNG, enlarged here. [Pass two](gif/encode.ff) reads that
+palette and dithers each frame to produce the 50-frame GIF.
+
+[Recreate this edit and see the source credits](../docs/space.md), or try the
+offline version below.
 
 ## Cut a highlight montage
 
@@ -51,6 +120,12 @@ The edit lives in [montage.ff](montage.ff). Each slice starts its timeline at
 zero. The shared `shot` function converts the video to 24 fps and fits it
 inside 640×360 with padding. The source clips can be silent. The separate
 music track fades in over 0.2 seconds and out over the last 0.5 seconds.
+
+Run `intercut timeline examples/montage.ff -o timeline.svg` to see the
+overlaps before rendering. This [preview with thumbnails](../docs/timeline.md)
+uses the same graph with the NASA clips in place of Dawn, Day and Night.
+
+![Three video clips starting at 0, 1.5 and 3 seconds, two transitions and a five-second music track with fades](../docs/images/timeline.svg)
 
 | Shot | Source interval | Position in the edit | Transition into shot |
 | --- | --- | --- | --- |
@@ -73,10 +148,52 @@ the edit minus the new overlap. Three two-second shots with two 0.5-second
 overlaps yield five seconds. Adjust the music trim and fade-out position
 when the total length changes.
 
+## Build a mosaic
+
+![The Sun and Earth above their flipped copies, with a white-bordered solar inset at upper right](../docs/images/grid.webp)
+
+[pip_grid.ff](pip_grid.ff) fades in the main clip for the opening shot,
+then fills a 2×2 grid. The bottom row flips the Sun horizontally and
+Earth vertically. The [shared helpers](helpers.ff) scale, border and
+place the inset. Both inputs need audio for the mix.
+
+Use the final Earth shot as a second camera. Run this after creating
+the [space edit](../docs/space.md). Open either output at one second.
+
+```sh
+ffmpeg -ss 3.75 -i build/space/montage.mp4 -t 1.2 -c:v libx264 -c:a aac build/space/camera.mp4
+intercut run examples/pip_grid.ff --no-overwrite \
+  --set in=build/space/montage.mp4 --set cam=build/space/camera.mp4 \
+  --set hd_out=build/space/grid.mp4 --set preview_out=build/space/small.mp4
+```
+
+## Animate a moving inset
+
+![TESS moving across Earth with keyframed opacity and position](../docs/images/animated.webp)
+
+[animated.ff](animated.ff) uses three position keys and four opacity keys.
+Run `intercut timeline examples/animated.ff --at 1.5` to see the curves
+in your terminal. [Inspect the intermediate frames](../docs/timeline.md#scrub-and-compare-intermediate-frames)
+or render the full video using the [NASA clips](../docs/space.md).
+
+```sh
+intercut run examples/animated.ff --no-overwrite --set base=build/space/globe.mkv \
+  --set inset=build/space/pass.mkv --set out=build/space/animated.mp4
+```
+
 ## Choose an interface
 
-The same three-second clip and two-pass GIF make it easy to compare the
-SDK interfaces. Run these commands from the repository root after the
+![Four samples from the two-pass GIF show the Sun, a dissolve, TESS and Earth](../docs/images/interfaces.webp)
+
+Each route encoded the whole [space edit](../docs/space.md). The strip
+samples a different moment from each output, in order from left to right.
+All four runs produced the same 50 decoded RGB frames.
+
+| Python | DSL from Python | CLI | Native C |
+| --- | --- | --- | --- |
+| Frame 5 · 0.5 s | Frame 17 · 1.7 s | Frame 26 · 2.6 s | Frame 42 · 4.2 s |
+
+The commands below use a three-second offline clip. Run these commands from the repository root after the
 installation above. Each encoder writes to its own new directory.
 
 | Interface | Start here | What it demonstrates |
@@ -138,6 +255,11 @@ build/gif_passes build/c-gif/palette.json build/c-gif/encode.json
 build/extract_frame build/c-gif/preview.gif 15 > build/frame-15.ppm
 ```
 
+![Frame 15 extracted through the C API shows the Sun at the start of the dissolve](../docs/images/frame-15.png)
+
+On the space GIF, frame 15 lands at 1.5 seconds, just as the dissolve
+starts. The image above is the C extractor's RGB output saved as a PNG.
+
 The [build script](build_c.sh) compiles both C11 consumers against
 `build/libffir.a` and the local FFmpeg development libraries.
 `--plan` stops after writing JSON. Once you have the plans, the C runner
@@ -175,6 +297,19 @@ palette in memory, see [palette_gif.ff](palette_gif.ff). The SDK's
 `two_pass=True` option controls bitrate allocation for video encoders and
 is unrelated to GIF palette generation.
 
+### Keep the palette in memory
+
+![Samples at one, two and a half and four seconds from the single-graph GIF](../docs/images/single-graph.webp)
+
+The single graph splits the prepared stream for `palettegen` and
+`paletteuse`. With the default 12 fps it produces 60 frames from the
+five-second edit, with no separate PNG to manage.
+
+```sh
+intercut run examples/palette_gif.ff --no-overwrite --set width=320 \
+  --set in=build/space/montage.mp4 --set out=build/space/single.gif
+```
+
 ## Use your own footage
 
 Choose a new output directory for each run. Repeat `--case` to combine
@@ -191,6 +326,26 @@ outputs can be large. The lossless check covers decoded RGB bytes only.
 Use the [HDR guide](../docs/video.md) for high-precision material.
 
 ## Compare CPU and GPU detection
+
+![CPU measurements show the gradual transitions peaking at 12.0 and a hard cut peaking at 87.4, above the threshold of 55](../docs/images/cuts.svg)
+
+**What triggers a cut?** Each point is the mean absolute RGB change
+between consecutive frames, sampled every eighth row and column.
+On CPU, the [space montage](../docs/space.md) stays below the dashed
+threshold of 55. Joining the first and last 36 frames directly produces
+one candidate at frame 36 (1.5 seconds). The plots use different durations.
+
+```sh
+ffmpeg -i build/space/montage.mp4 -vf "select='lt(n,36)+gte(n,84)',setpts=N/(24*TB)" \
+  -an -c:v ffv1 build/space/cut.mkv
+python -m examples.use_cases --case cuts --input build/space/cut.mkv --output build/hard-cut
+```
+
+![CPU decoding feeds NumPy through DLPack. NVDEC feeds CuPy through DLPack and returns a scalar score to the CPU.](../docs/images/devices.svg)
+
+**Where does the work happen?** The diagram shows the two implementations.
+The CUDA path keeps sampled pixels on the GPU and copies only the score
+back to the CPU. The plots above use NumPy for both edits.
 
 Use an NVIDIA GPU with H.264 decoding, CUDA-enabled FFmpeg and matching
 CuPy as described in the [CUDA guide](../docs/video.md#cuda-dlpack).

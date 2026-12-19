@@ -416,7 +416,7 @@ static int append_filter_node(sbuf_t *sb, const ffj_val *node)
                 continue;
             sb_putc(sb, first ? '=' : ':');
             first = 0;
-            sb_quote_filter_val(sb, vbuf);
+            sb_quote_filter_val(sb, ffj_str(pv, vbuf));
         }
     }
     for (size_t i = 0; i < opts->u.obj.len; i++) {
@@ -440,7 +440,7 @@ static int append_filter_node(sbuf_t *sb, const ffj_val *node)
         first = 0;
         sb_puts(sb, written_k);
         sb_putc(sb, '=');
-        sb_quote_filter_val(sb, vbuf);
+        sb_quote_filter_val(sb, ffj_str(opts->u.obj.vals[i], vbuf));
     }
     return 1;
 }
@@ -1017,6 +1017,8 @@ ffir_status ffir_to_argv(const ffir_pipeline *p, ffir_argv *out, char *err, size
                 if (to) { argv_push(out, &cap, "-to"); argv_push(out, &cap, to); }
                 if (dur) { argv_push(out, &cap, "-t"); argv_push(out, &cap, dur); }
             }
+            const char *offset = ffj_str(ffj_get(inp, "ts_offset"), NULL);
+            if (offset) { argv_push(out, &cap, "-itsoffset"); argv_push(out, &cap, offset); }
             const char *fmt = ffj_str(ffj_get(inp, "format"), NULL);
             if (fmt) { argv_push(out, &cap, "-f"); argv_push(out, &cap, fmt); }
             const ffj_val *opts = ffj_get(inp, "options");
@@ -1058,7 +1060,11 @@ ffir_status ffir_to_argv(const ffir_pipeline *p, ffir_argv *out, char *err, size
             const ffj_val *maps = ffj_get(o, "mappings");
             const ffj_val *sts = ffj_get(o, "streams");
 
-            if (maps && maps->type == FFJ_ARRAY) {
+            /* Graph streams are concrete output maps, in order, including
+             * interleaved graph pads and direct input selectors. */
+            int concrete = sts && sts->type == FFJ_ARRAY &&
+                !strcmp(ffj_str(ffj_get(ffj_get(p->root, "generator"), "source"), ""), "Graph");
+            if (!concrete && maps && maps->type == FFJ_ARRAY) {
                 for (size_t m = 0; m < maps->u.arr.len; m++) {
                     char sel[64];
                     render_selector(p, ffj_get(maps->u.arr.items[m], "select"), sel, sizeof(sel));
@@ -1066,15 +1072,22 @@ ffir_status ffir_to_argv(const ffir_pipeline *p, ffir_argv *out, char *err, size
                     argv_push(out, &cap, sel);
                 }
             }
+            unsigned counts[256] = {0}, ordinals[256] = {0};
             if (sts && sts->type == FFJ_ARRAY) {
                 for (size_t si = 0; si < sts->u.arr.len; si++) {
-                    const ffj_val *src = ffj_get(sts->u.arr.items[si], "source");
-                    const char *pad = src ? ffj_str(ffj_get(src, "pad"), NULL) : NULL;
-                    if (pad) {
+                    const ffj_val *stream = sts->u.arr.items[si];
+                    const ffj_val *src = ffj_get(stream, "source");
+                    const char *pad = ffj_str(ffj_get(src, "pad"), NULL);
+                    if (concrete)
+                        counts[(unsigned char)media_letter(ffj_str(ffj_get(stream, "media"), NULL))]++;
+                    if (pad)
                         snprintf(tmp, sizeof(tmp), "[%s]", pad);
-                        argv_push(out, &cap, "-map");
-                        argv_push(out, &cap, tmp);
-                    }
+                    else if (concrete && ffj_get(src, "select"))
+                        render_selector(p, ffj_get(src, "select"), tmp, sizeof(tmp));
+                    else
+                        continue;
+                    argv_push(out, &cap, "-map");
+                    argv_push(out, &cap, tmp);
                 }
             }
             if (ffj_bool(ffj_get(o, "metadata_strip"), 0)) {
@@ -1109,8 +1122,14 @@ ffir_status ffir_to_argv(const ffir_pipeline *p, ffir_argv *out, char *err, size
                         const ffj_val *sel = ffj_get(ffj_get(s, "source"), "select");
                         if (sel) media = ffj_str(ffj_get(sel, "media"), NULL);
                     }
-                    char sfx[8] = "";
-                    if (media) snprintf(sfx, sizeof(sfx), ":%c", media_letter(media));
+                    char sfx[24] = "";
+                    if (media) {
+                        unsigned char letter = (unsigned char)media_letter(media);
+                        if (counts[letter] > 1)
+                            snprintf(sfx, sizeof(sfx), ":%c:%u", letter, ordinals[letter]++);
+                        else
+                            snprintf(sfx, sizeof(sfx), ":%c", letter);
+                    }
 
                     const char *codec = ffj_str(ffj_get(s, "codec"), NULL);
                     if (codec) {

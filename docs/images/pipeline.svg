@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 336" width="1000" height="336" role="img" aria-labelledby="title desc">
+  <title id="title">Intercut pipeline</title>
+  <desc id="desc">Python, .ff files and FFmpeg commands produce a shared JSON pipeline. Validate it against the local FFmpeg build and run it using the default CLI or native C backend.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0 8 4 0 8Z" fill="#9db4d2"/>
+    </marker>
+  </defs>
+  <rect width="1000" height="336" rx="16" fill="#101726"/>
+  <g fill="none" stroke="#9db4d2" stroke-width="2.5">
+    <path d="M241 95H266V257H241"/>
+    <path d="M241 176H302" marker-end="url(#arrow)"/>
+    <path d="M689 176H724V122H757" marker-end="url(#arrow)"/>
+    <path d="M724 176V230H757" marker-end="url(#arrow)"/>
+  </g>
+  <g fill="#202e46">
+    <rect x="26" y="64" width="215" height="62" rx="9"/>
+    <rect x="26" y="145" width="215" height="62" rx="9"/>
+    <rect x="26" y="226" width="215" height="62" rx="9"/>
+    <rect x="308" y="64" width="381" height="224" rx="12" stroke="#8cc7ff" stroke-width="2"/>
+    <rect x="763" y="77" width="211" height="90" rx="9"/>
+    <rect x="763" y="185" width="211" height="90" rx="9"/>
+  </g>
+  <path d="M332 152H665" stroke="#546782"/>
+  <g fill="#f4f8ff" font-family="DejaVu Sans, sans-serif" font-size="20" text-anchor="middle">
+    <g font-size="16" font-weight="bold" letter-spacing="2">
+      <text x="134" y="39" fill="#ffacc4">WRITE</text>
+      <text x="499" y="39" fill="#8cc7ff">INSPECT</text>
+      <text x="869" y="39" fill="#75dfcf">RUN</text>
+    </g>
+    <text x="134" y="102">Python graph</text>
+    <text x="134" y="183">.ff file</text>
+    <text x="134" y="264">FFmpeg command</text>
+    <text x="499" y="104" font-size="25" font-weight="bold">Pipeline IR</text>
+    <text x="499" y="133" fill="#cad7ec" font-size="18">Inputs, filters and outputs in JSON</text>
+    <text x="499" y="188" fill="#8cc7ff" font-weight="bold">Validate and preflight</text>
+    <text x="499" y="223" font-size="18">Check types, options and ranges</text>
+    <text x="499" y="251" font-size="18">against the local FFmpeg build.</text>
+    <text x="869" y="115" font-weight="bold">FFmpeg CLI</text>
+    <text x="869" y="143" fill="#cad7ec" font-size="18">Default backend</text>
+    <text x="869" y="223" font-weight="bold">Native C</text>
+    <text x="869" y="251" fill="#cad7ec" font-size="18">libffir via libav*</text>
+  </g>
+</svg>

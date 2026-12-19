@@ -1,0 +1,12 @@
+# Animate a second clip over a 640x360 background.
+param base : Path = "background.mkv"
+param inset : Path = "inset.mkv"
+param out : Path = "animated.mp4"
+
+a = open($base)
+b = open($inset)
+background = a.v[0s..3s] |> scale(640, 360)
+alpha = keyframes([(0s, 0), (0.5s, 1), (2.5s, 1), (3s, 0)], easing: "ease_in_out")
+slide = keyframes([(0s, 16), (1.5s, 432), (3s, 16)], easing: "ease_in_out")
+small = b.v[0s..3s] |> scale(192, 108) |> opacity(alpha)
+overlay(background, small, x: slide, y: 16) -> $out { h264(crf: 18) }

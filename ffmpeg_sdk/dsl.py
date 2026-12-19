@@ -2276,6 +2276,21 @@ class _Evaluator:
             self.application.append(node)
             return None if kind == "sink" else _ApplicationPort(args[-1])
 
+        if name == "keyframes":
+            from ffmpeg_sdk.keyframes import Keyframes
+
+            return Keyframes(*pos_args, **kw_args)
+        if name == "opacity":
+            args = [piped, *pos_args] if piped is not None else pos_args
+            if len(args) != 2 or kw_args:
+                raise DSLTypeError(
+                    "opacity expects a video and keyframes",
+                    source=source,
+                    line=call.line,
+                    col=call.col,
+                )
+            return self._require_stream(args[0], "video", call, source).opacity(args[1])
+
         if name == "open":
             if not pos_args or not isinstance(pos_args[0], (str, Path)):
                 raise DSLTypeError(
