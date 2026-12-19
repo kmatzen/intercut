@@ -1,6 +1,7 @@
 """Command-line interface for Intercut.
 
 Commands:
+    intercut verify    FILE [--reference FILE]                 Check decoded output timing
     intercut check     <FILE.ff | --ir FILE | -- ffmpeg ...>   Validate in ~25 ms before encoding
     intercut compile   <FILE.ff | --ir FILE | -- ffmpeg ...>   Print the compiled ffmpeg command
     intercut decompile <--ir FILE | -- ffmpeg ...>             Decompile ffmpeg CLI or IR into .ff
@@ -23,7 +24,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from ffmpeg_sdk import __version__
+from ffmpeg_sdk import __version__, verify_output
 from ffmpeg_sdk.decompile import decompile_ir
 from ffmpeg_sdk.dsl import DSLEvalError, DSLSyntaxError, load_dsl
 from ffmpeg_sdk.pipeline import Pipeline, ValidationError, capabilities
@@ -88,7 +89,16 @@ def _cmd_compile(args: argparse.Namespace) -> int:
         report = pipe.check(raise_on_error=False)
         if not report.ok:
             if args.json:
-                print(json.dumps({"ok": False, "error": str(report), "stage": "validation"}))
+                print(
+                    json.dumps(
+                        {
+                            "ok": False,
+                            "error": str(report),
+                            "stage": "validation",
+                            "diagnostics": report.diagnostics,
+                        }
+                    )
+                )
             else:
                 print(report, file=sys.stderr)
             return 1
@@ -109,6 +119,32 @@ def _cmd_decompile(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_verify(args: argparse.Namespace) -> int:
+    try:
+        report = verify_output(
+            args.path,
+            frames=args.frames,
+            duration=args.duration,
+            av_offset=args.av_offset,
+            reference=args.reference,
+            tolerance=args.tolerance,
+            timestamps=args.timestamps,
+            video_stream=args.video_stream,
+            audio_stream=args.audio_stream,
+        )
+    except ValueError as exc:
+        if args.json:
+            print(json.dumps({"ok": False, "stage": "verify", "error": str(exc)}))
+        else:
+            print(f"verify: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(report.to_dict(), indent=2))
+    else:
+        print(report, file=sys.stdout if report.ok else sys.stderr)
+    return 0 if report.ok else 1
+
+
 def _cmd_check(args: argparse.Namespace) -> int:
     pipe = _load_pipeline(args.ir, args.cmd, set_items=args.set)
     report = pipe.check(
@@ -121,6 +157,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
             json.dumps(
                 {
                     "ok": report.ok,
+                    "diagnostics": report.diagnostics,
                     "schema_errors": report.schema_errors,
                     "surface_errors": report.surface_errors,
                     "surface_notes": report.surface_notes,
@@ -288,7 +325,8 @@ def _cmd_run_jsonl(args: argparse.Namespace) -> int:
     except (Exception, SystemExit) as exc:  # noqa: BLE001 - terminal event for every failed job
         # The DSL loader also reports invalid source and parameters via SystemExit.
         stage = "validation" if isinstance(exc, ValidationError) else "run"
-        _emit_event("error", ok=False, error=str(exc), stage=stage)
+        extra = {"diagnostics": exc.report.diagnostics} if isinstance(exc, ValidationError) else {}
+        _emit_event("error", ok=False, error=str(exc), stage=stage, **extra)
         return 2
     _emit_event("receipt", **_receipt_fields(receipt))
     return 0 if receipt.ok else 1
@@ -302,7 +340,16 @@ def _cmd_run(args: argparse.Namespace) -> int:
         report = pipe.check(probe_inputs=args.probe_inputs, raise_on_error=False)
         if not report.ok:
             if args.json:
-                print(json.dumps({"ok": False, "error": str(report), "stage": "validation"}))
+                print(
+                    json.dumps(
+                        {
+                            "ok": False,
+                            "error": str(report),
+                            "stage": "validation",
+                            "diagnostics": report.diagnostics,
+                        }
+                    )
+                )
             else:
                 print(report, file=sys.stderr)
             return 2
@@ -465,6 +512,25 @@ def build_parser() -> argparse.ArgumentParser:
     _add_set_arg(p_check)
     p_check.add_argument("cmd", nargs="*", help=".ff file or ffmpeg command after --")
     p_check.set_defaults(func=_cmd_check)
+
+    verify = sub.add_parser("verify", help="Verify decoded video timing and packet order")
+    verify.add_argument("path", help="Rendered media file")
+    verify.add_argument("--frames", type=int, help="Expected decoded video frame count")
+    verify.add_argument("--duration", help="Expected video duration in seconds")
+    verify.add_argument("--av-offset", help="First audio PTS minus first video PTS in seconds")
+    verify.add_argument("--reference", help="Match every decoded video PTS against this file")
+    verify.add_argument(
+        "--tolerance", default="0", help="Allowed time error in seconds, e.g. 1/1000"
+    )
+    verify.add_argument("--video-stream", type=int, default=0, help="Zero-based video ordinal")
+    verify.add_argument("--audio-stream", type=int, default=0, help="Zero-based audio ordinal")
+    verify.add_argument(
+        "--timestamps",
+        action="store_true",
+        help="Require strictly increasing frame PTS and packet DTS per A/V stream",
+    )
+    verify.add_argument("--json", action="store_true", help="Emit measured values and failures")
+    verify.set_defaults(func=_cmd_verify)
 
     p_graph = sub.add_parser(
         "graph", help="Render a pipeline DAG diagram (ascii, mermaid, or Graphviz dot)"

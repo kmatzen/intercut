@@ -42,6 +42,7 @@ from ffmpeg_sdk.probe import MediaInfo, check_inputs, probe_info
 from ffmpeg_sdk.timeline import Timeline
 from ffmpeg_sdk.keyframes import Keyframes
 from ffmpeg_sdk.verbs import clip, extract_frames, remux, thumbnail, transcode
+from ffmpeg_sdk.verify import VerificationError, VerifyReport, assert_output, verify_output
 from ffmpeg_sdk.video import Frame, VideoDevice, VideoReader, VideoWriter, device_types
 from ffmpeg_sdk.async_video import AsyncVideoReader
 from ffmpeg_sdk.batch import BatchError, run_batch
@@ -89,6 +90,10 @@ __all__ = [
     "Stream",
     "Time",
     "ValidationError",
+    "VerificationError",
+    "VerifyReport",
+    "assert_output",
+    "verify_output",
     "capabilities",
     "check_inputs",
     "clip",
@@ -112,4 +117,4 @@ __all__ = [
     "to_dsl",
     "transcode",
 ]
-__version__ = "0.3.0"
+__version__ = "0.4.0"

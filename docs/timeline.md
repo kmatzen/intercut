@@ -95,6 +95,9 @@ range, output range and playback rate.
   source range consumed per second. For a delayed contribution to `amix`,
   use `adelay` with `all=1` to insert silence before mixing.
 
+See [overlay policies](sync.md) to choose which input controls the end
+of a composition and check the actual presentation clock after rendering.
+
 ## Limits
 
 This is an edit plan. Frame rounding, encoder delay, repeated frames,
