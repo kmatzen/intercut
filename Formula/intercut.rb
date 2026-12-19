@@ -3,8 +3,9 @@ class Intercut < Formula
 
   desc "Build, validate and run FFmpeg pipelines"
   homepage "https://github.com/kmatzen/intercut"
-  url "https://github.com/kmatzen/intercut/releases/download/v0.3.0/intercut-0.3.0.tar.gz"
-  sha256 "00953242c614b4be126037159308e8ef316b94ae5b82e3f142224b61583ba52c"
+  url "https://github.com/kmatzen/intercut/releases/download/v0.4.0/intercut-0.4.0.tar.gz"
+  sha256 "df7101da9f25769e34adb3d78ceb134b4271d63a9d275e04c8c9a9f7431a12a1"
+  license "Apache-2.0"
   head "https://github.com/kmatzen/intercut.git", branch: "main"
 
   depends_on "ffmpeg"
@@ -47,6 +48,7 @@ class Intercut < Formula
     system "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=64x48:r=4:d=1", "-c:v", "ffv1", "in.mkv"
     system bin/"intercut", "run", "--backend", "libav", "--workdir", ".", "--probe-inputs", "--",
            "ffmpeg", "-i", "in.mkv", "-vf", "scale=32:24", "-c:v", "ffv1", "out.mkv"
+    system bin/"intercut", "verify", "out.mkv", "--reference", "in.mkv", "--frames", "4", "--timestamps"
     assert_equal "32,24,4", shell_output("ffprobe -v error -count_frames -select_streams v:0 " \
                                         "-show_entries stream=width,height,nb_read_frames -of csv=p=0 out.mkv").strip
   end
