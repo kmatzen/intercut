@@ -18,6 +18,21 @@ mean a milestone has shipped. See [session examples and limitations](docs/video.
 | 0.6 · Bindings | [Relocatable CMake package](docs/video.md#native-consumers), C++ consumer tests, Python conformance tests, [typed Node and browser package](docs/video.md#testing-and-distributing-the-javascript-package), Chrome and module worker tests | Verify additional browser engines and expand codec coverage |
 | 0.7 · Devices | [Device selection and transfers](docs/video.md#devices-and-transfers) in C, C++ and Python, retained hardware frames, explicit download, Vulkan and VideoToolbox uploads, isolated CPU and [CUDA DLPack](docs/video.md#cuda-dlpack) exports, fused RGB24 conversion, single-plane and batched native CUDA exports, [offline CUDA compilation and opt-in PyTorch and Main10 tests](docs/video.md#checking-cuda-exports) and a [latency benchmark](benchmarks/cuda_dlpack.py) | Verify CUDA synchronization and ownership on physical GPUs, publish transfer measurements and evaluate other backends |
 
+## Async execution
+
+[Roadmap #31](https://github.com/kmatzen/intercut/issues/31) tracks opt-in
+adapters for existing pipelines and video sessions. The edit clock remains
+independent of wall time. [Run the async examples](docs/async.md) from a
+checkout to try a render, a frame transform or the interactive scrubber.
+
+| Work | API and acceptance check |
+| --- | --- |
+| [Python jobs #26](https://github.com/kmatzen/intercut/issues/26) | `Pipeline.run_async` keeps validation off the event loop, delivers progress in order and reaps cancelled subprocesses. |
+| [Browser and Node workers #27](https://github.com/kmatzen/intercut/issues/27) | A typed `AsyncVideoReader` owns one decoder per worker. Rapid `readAt` requests supersede stale previews. |
+| [Interruption #28](https://github.com/kmatzen/intercut/issues/28) | C callers can interrupt supported input operations. The CLI streams progress and reports cancellation with `--jsonl`. |
+| [Frame prefetch #29](https://github.com/kmatzen/intercut/issues/29) | An async iterator limits read-ahead, preserves timestamps and releases the decoder on early exit. |
+| [Batch scheduling #30](https://github.com/kmatzen/intercut/issues/30) | `run_batch` bounds independent renders, keeps passes sequential and cancels siblings on failure. |
+
 ## Release gates
 
 1. Compare random reads with sequential decoding, including B-frames, VFR,

@@ -169,6 +169,10 @@ intercut run examples/pip_grid.ff --no-overwrite \
 
 ## Animate a moving inset
 
+Try the [async render and interactive browser scrubber](../docs/async.md)
+to follow progress, inspect presentation timestamps and drag through this
+edit. The [Python example](async_render.py) produces its own test clips.
+
 ![TESS moving across Earth with keyframed opacity and position](../docs/images/animated.webp)
 
 [animated.ff](animated.ff) uses three position keys and four opacity keys.
