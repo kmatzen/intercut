@@ -1,0 +1,9 @@
+# Keep one composited frame per primary timestamp, including at secondary EOF.
+param base : Path = "base.nut"
+param inset : Path = "inset.nut"
+param out : Path = "mix.nut"
+
+main = open($base)
+cam = open($inset)
+picture = overlay(main.v, cam.v, x: "W-w-8", y: "H-h-8", sync: "primary")
+picture -> $out { codec("ffv1", media: "video") }

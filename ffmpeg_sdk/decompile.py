@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from ffmpeg_sdk._sync import primary_overlays
 from ffmpeg_sdk.dsl import CODEC_ALIASES
 from ffmpeg_sdk.pipeline import Pipeline
 
@@ -200,6 +201,7 @@ def _decompile_graph(
             pad_vars[(gid, lab)] = (var, "video")
         return
 
+    primary = primary_overlays(g)
     by_id = {n["id"]: n for n in nodes}
     in_links: dict[str, list[dict]] = {n["id"]: [] for n in nodes}
     out_links: dict[str, list[dict]] = {n["id"]: [] for n in nodes}
@@ -273,6 +275,9 @@ def _decompile_graph(
                 pad_expr[(nid, p)] = in_refs[0]
             continue
 
+        if nid in primary:
+            pad_expr[(nid, 0)] = in_refs[1]
+            continue
         if node.get("kind") == "convert":
             call_str = _fmt_convert_call(node)
             expr_str = f"{in_refs[0]} |> {call_str}" if len(in_refs) == 1 else call_str
@@ -294,6 +299,19 @@ def _decompile_graph(
                     if x_v == "0" and y_v == "0"
                     else f"{in_refs[0]} // {in_refs[1]} @ ({x_v}, {y_v})"
                 )
+            elif fname == "overlay" and len(in_refs) == 2:
+                if nid in primary.values():
+                    opts.pop("ts_sync_mode")
+                    opts["sync"] = "primary"
+                elif opts.get("ts_sync_mode") == "default":
+                    if opts.get("shortest") == 1:
+                        del opts["ts_sync_mode"], opts["shortest"]
+                        opts["sync"] = "shortest"
+                    elif opts.get("eof_action") == "pass" and opts.get("repeatlast") == 0:
+                        del opts["ts_sync_mode"], opts["eof_action"], opts["repeatlast"]
+                        opts["sync"] = "pass"
+                args = [*in_refs, *(f"{k}: {_fmt_val(v, key=k)}" for k, v in opts.items())]
+                expr_str = f"overlay({', '.join(args)})"
             elif (
                 fname == "concat"
                 and len(out_pads) == 2
