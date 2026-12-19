@@ -108,6 +108,11 @@ intercut timeline examples/pip_grid.ff --expand --at 1
 intercut timeline examples/animated.ff --at 1.5
 ```
 
+[Run an asynchronous edit](docs/async.md), stream CLI progress, or try
+the [browser scrubber](wasm/README.md#try-the-interactive-scrubber).
+Run `python -m examples.async_render` from a checkout to generate the input
+and preview video locally.
+
 [![Video clips, soundtrack and transition timing in the NASA montage](docs/images/timeline.svg)](docs/timeline.md)
 
 Read each bar against the output clock. The second shot starts half a

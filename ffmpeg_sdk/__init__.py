@@ -43,6 +43,8 @@ from ffmpeg_sdk.timeline import Timeline
 from ffmpeg_sdk.keyframes import Keyframes
 from ffmpeg_sdk.verbs import clip, extract_frames, remux, thumbnail, transcode
 from ffmpeg_sdk.video import Frame, VideoDevice, VideoReader, VideoWriter, device_types
+from ffmpeg_sdk.async_video import AsyncVideoReader
+from ffmpeg_sdk.batch import BatchError, run_batch
 from ffmpeg_sdk.viz import render_ascii, render_dot, render_mermaid
 
 from_cli = Pipeline.from_cli
@@ -54,6 +56,9 @@ decompile = to_dsl
 
 __all__ = [
     "ApplicationResult",
+    "AsyncVideoReader",
+    "BatchError",
+    "run_batch",
     "MediaSample",
     "color",
     "ColorSpec",

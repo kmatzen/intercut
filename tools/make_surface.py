@@ -350,7 +350,7 @@ def render_doc(m: dict) -> str:
     return "\n".join(lines)
 
 
-def gates(m: dict, objects: dict, cap: dict) -> list[str]:
+def gates(m: dict, objects: dict, cap: dict, *, out=None) -> list[str]:
     fails = []
     if m["orphan_consts"] > ORPHAN_CAP:
         ex = "; ".join(
@@ -388,7 +388,7 @@ def gates(m: dict, objects: dict, cap: dict) -> list[str]:
         missing += [f"{kind}={n}" for n in names if n not in have[kind]]
     for d in declared:
         k, n = d.split("=", 1)
-        print(f"note  S5 {d} has no probe table: {EXCEPTIONS[(k, n)]}")
+        print(f"note  S5 {d} has no probe table: {EXCEPTIONS[(k, n)]}", file=out)
     missing = [m for m in missing if tuple(m.split("=", 1)) not in EXCEPTIONS]
     if missing:
         fails.append(
@@ -400,7 +400,7 @@ def gates(m: dict, objects: dict, cap: dict) -> list[str]:
     return fails
 
 
-def main(argv: list[str]) -> int:
+def main(argv: list[str], *, out=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument(
         "--check", action="store_true", help="regenerate in memory and fail on drift or a gate"
@@ -423,7 +423,7 @@ def main(argv: list[str]) -> int:
         for o in obj.get("orphan_consts", [])
     ]
     m = manifest(objects, stats, probe_meta, snap, opaque, orphans)
-    fails = gates(m, objects, snap["capabilities"])
+    fails = gates(m, objects, snap["capabilities"], out=out)
 
     body = {
         "meta": m,
@@ -463,14 +463,14 @@ def main(argv: list[str]) -> int:
         f"surface  {m['objects']} objects, {m['options']} options, "
         f"{m['attached_consts']} enum members, "
         f"{m['options_with_range']} ranges, {m['options_with_default']} defaults, "
-        f"{m['opaque_options']} opaque"
+        f"{m['opaque_options']} opaque", file=out
     )
     for f in fails:
-        print(f"FAIL  {f}")
+        print(f"FAIL  {f}", file=out)
     if fails:
-        print(f"\nsurface: RED ({len(fails)} failures)")
+        print(f"\nsurface: RED ({len(fails)} failures)", file=out)
         return 1
-    print("surface: GREEN" + ("  (check: no drift)" if a.check else "  (written)"))
+    print("surface: GREEN" + ("  (check: no drift)" if a.check else "  (written)"), file=out)
     return 0
 
 

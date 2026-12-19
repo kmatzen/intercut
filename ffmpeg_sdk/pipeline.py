@@ -9,7 +9,7 @@ import shlex
 import struct
 import subprocess
 import tempfile
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from pathlib import Path
 from threading import Event
 from typing import Any
@@ -320,6 +320,40 @@ class Pipeline:
             raise RunError(receipt)
         return receipt
 
+    async def run_async(
+        self,
+        *,
+        backend: str = "cli",
+        check: bool = True,
+        probe_inputs: bool = False,
+        workdir: str | Path | None = None,
+        overwrite: bool = True,
+        on_progress: Callable[[Any], Awaitable[None] | None] | None = None,
+        ffmpeg: str = "ffmpeg",
+        keep_workdir: bool = False,
+        raise_on_error: bool = False,
+    ) -> Any:
+        """Run without blocking the event loop. Cancelling stops the active worker.
+
+        The CLI backend accepts a sync or awaitable progress callback. Callbacks
+        run in order on the event loop. The libav worker returns a final receipt.
+        """
+        from ffmpeg_sdk._async_run import run_async
+
+        self._require_media_pipeline()
+        return await run_async(
+            self,
+            backend=backend,
+            check=check,
+            probe_inputs=probe_inputs,
+            workdir=workdir,
+            overwrite=overwrite,
+            on_progress=on_progress,
+            ffmpeg=ffmpeg,
+            keep_workdir=keep_workdir,
+            raise_on_error=raise_on_error,
+        )
+
     def _run_libav(
         self,
         *,
@@ -329,8 +363,22 @@ class Pipeline:
     ) -> Any:
         ensure_surface()
         bind_engine_paths()
-        import run as runner  # type: ignore[import-not-found]
 
+        cmd, wd, ir_exec = self._libav_command(workdir, overwrite)
+        res = subprocess.run(
+            cmd,
+            input=json.dumps(ir_exec),
+            capture_output=True,
+            text=True,
+            cwd=str(wd),
+            check=False,
+        )
+        receipt = self._libav_receipt(cmd, wd, ir_exec, res)
+        if raise_on_error and not receipt.ok:
+            raise RunError(receipt)
+        return receipt
+
+    def _libav_command(self, workdir, overwrite):
         ffir_bin = ensure_ffir()
         wd = Path(workdir) if workdir is not None else Path.cwd()
         wd.mkdir(parents=True, exist_ok=True)
@@ -351,14 +399,12 @@ class Pipeline:
         cmd = [str(ffir_bin), "run", "-", "--json"]
         if overwrite:
             cmd.append("--overwrite")
-        res = subprocess.run(
-            cmd,
-            input=json.dumps(ir_exec),
-            capture_output=True,
-            text=True,
-            cwd=str(wd),
-            check=False,
-        )
+        return cmd, wd, ir_exec
+
+    @staticmethod
+    def _libav_receipt(cmd, wd, ir_exec, res):
+        import run as runner  # type: ignore[import-not-found]
+
         payload = json.loads(res.stdout) if res.stdout.strip().startswith("{") else {}
         ok = bool(payload.get("ok")) and res.returncode == 0
         files: list[str] = []
@@ -367,7 +413,7 @@ class Pipeline:
             u = o.get("url", "")
             if u and Path(u).exists():
                 (files if ok else partial).append(u)
-        receipt = runner.Receipt(
+        return runner.Receipt(
             argvs=[cmd],
             exit_codes=[0 if ok else (res.returncode or 1)],
             files=files,
@@ -376,9 +422,6 @@ class Pipeline:
             workdir=str(wd),
             report=None if ok else (payload.get("error") or res.stderr.strip()),
         )
-        if raise_on_error and not receipt.ok:
-            raise RunError(receipt)
-        return receipt
 
     def _require_media_pipeline(self) -> None:
         if "application" in self._ir:

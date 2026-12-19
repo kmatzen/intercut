@@ -48,6 +48,7 @@ typedef struct {
 
 typedef int (*ffir_progress_cb)(const ffir_progress *p, void *userdata);
 typedef int (*ffir_frame_cb)(const ffir_frame_view *frame, void *userdata);
+typedef int (*ffir_interrupt_cb)(void *opaque);
 
 typedef struct {
     ffir_progress_cb on_progress;
@@ -82,6 +83,12 @@ ffir_status ffir_to_argv(const ffir_pipeline *p, ffir_argv *out, char *err, size
 void ffir_argv_free(ffir_argv *a);
 
 ffir_receipt ffir_run_libav(const ffir_pipeline *p, const ffir_run_opts *opts);
+/* Poll before opening inputs, between packets and inside interruptible FFmpeg
+ * input operations. Return nonzero to stop with FFIR_ERR_CANCELLED. Keep opaque
+ * alive until return. The callback must be thread-safe and must not block.
+ * A NULL callback is equivalent to ffir_run_libav. */
+ffir_receipt ffir_run_libav_interruptible(const ffir_pipeline *p, const ffir_run_opts *opts,
+                                          ffir_interrupt_cb interrupt, void *opaque);
 
 const char *ffir_title(const ffir_pipeline *p);
 size_t ffir_input_count(const ffir_pipeline *p);

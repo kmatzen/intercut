@@ -104,21 +104,15 @@ def is_local_file_url(url: str) -> bool:
 def probe_info(path: str | Path, *, ffprobe: str = "ffprobe") -> MediaInfo:
     """Probe one media file with `ffprobe` and return a structured `MediaInfo`."""
     p = Path(path)
-    res = subprocess.run(
-        [
-            ffprobe,
-            "-v",
-            "error",
-            "-show_format",
-            "-show_streams",
-            "-of",
-            "json",
-            str(p),
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    res = subprocess.run(_probe_args(p, ffprobe), capture_output=True, text=True, check=False)
+    return _probe_result(p, res)
+
+
+def _probe_args(p: Path, ffprobe: str = "ffprobe") -> list[str]:
+    return [ffprobe, "-v", "error", "-show_format", "-show_streams", "-of", "json", str(p)]
+
+
+def _probe_result(p: Path, res: subprocess.CompletedProcess) -> MediaInfo:
     if res.returncode != 0:
         raise RuntimeError(f"ffprobe failed on {p}: {res.stderr.strip()}")
     data = json.loads(res.stdout)
@@ -203,6 +197,19 @@ def check_inputs(
     errors: list[str] = []
     probed: dict[str, MediaInfo] = {}
 
+    for fid, p in _local_inputs(ir, errors, require_exists):
+        try:
+            info = probe_info(p, ffprobe=ffprobe)
+        except RuntimeError as exc:
+            errors.append(f"inputs[{fid}]: {exc}")
+            continue
+        probed[fid] = info
+
+    _check_streams(ir, probed, errors)
+    return errors, probed
+
+
+def _local_inputs(ir, errors, require_exists=True):
     for inp in ir.get("inputs", []):
         fid = inp.get("id", "in0")
         url = inp.get("url", "")
@@ -214,20 +221,22 @@ def check_inputs(
             if require_exists:
                 errors.append(f"inputs[{fid}]: file not found: {url}")
             continue
-        try:
-            info = probe_info(p, ffprobe=ffprobe)
-        except RuntimeError as exc:
-            errors.append(f"inputs[{fid}]: {exc}")
-            continue
-        probed[fid] = info
+        yield fid, p
 
+
+def _check_streams(ir, probed, errors):
+    for inp in ir.get("inputs", []):
+        fid = inp.get("id", "in0")
+        info = probed.get(fid)
+        if info is None:
+            continue
         sk = inp.get("seek") or {}
         if "at" in sk and info.duration is not None:
             seek_s = parse_seconds(sk["at"])
             if seek_s is not None and seek_s >= info.duration:
                 errors.append(
                     f"inputs[{fid}].seek.at: seeks to {seek_s:g}s, past input duration "
-                    f"({info.duration:.2f}s) of {url}"
+                    f"({info.duration:.2f}s) of {info.path}"
                 )
 
     for g in ir.get("graphs", []):
@@ -254,5 +263,3 @@ def check_inputs(
             if media and pol.get(media) == "disable":
                 continue
             _check_selector(f"outputs[{oi}].streams[{si}]", sel, probed, errors)
-
-    return errors, probed

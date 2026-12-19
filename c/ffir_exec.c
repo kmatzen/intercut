@@ -4,6 +4,7 @@
 
 #include <errno.h>
 #include <math.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -933,14 +934,27 @@ static int build_simple_passthrough_graph(input_state_t *in, int st_idx, enum AV
     return 0;
 }
 
-ffir_receipt ffir_run_libav(const ffir_pipeline *p, const ffir_run_opts *opts)
+typedef struct {
+    ffir_interrupt_cb callback;
+    void *opaque;
+    atomic_int cancelled;
+} interrupt_state_t;
+
+/* A demuxer can turn an interrupted read into EOF or a partial probe. Latch
+ * the request so that neither is reported as successful completion. */
+static int check_interrupt(void *opaque)
 {
-    return ffir_run_with_transform(p, opts, NULL);
+    interrupt_state_t *state = opaque;
+    if (!state->cancelled && state->callback(state->opaque))
+        state->cancelled = 1;
+    return state->cancelled;
 }
 
-ffir_receipt ffir_run_with_transform(const ffir_pipeline *p, const ffir_run_opts *opts,
-                                     ffir_transform_cb transform)
+static ffir_receipt run_pipeline(const ffir_pipeline *p, const ffir_run_opts *opts,
+                                 ffir_transform_cb transform, ffir_interrupt_cb interrupt,
+                                 void *opaque)
 {
+    interrupt_state_t stop = { interrupt, opaque, 0 };
     ffir_receipt rec;
     memset(&rec, 0, sizeof(rec));
     double t0 = now_sec();
@@ -975,6 +989,18 @@ ffir_receipt ffir_run_with_transform(const ffir_pipeline *p, const ffir_run_opts
         goto cleanup;
     }
     for (size_t i = 0; i < ir_ins->u.arr.len && n_ins < MAX_INS; i++) {
+        if (interrupt && check_interrupt(&stop))
+            goto cleanup;
+        input_state_t *is = &ins[n_ins++];
+        if (interrupt) {
+            is->fmt = avformat_alloc_context();
+            if (!is->fmt) {
+                rec.status = FFIR_ERR_LIBAV;
+                snprintf(err, sizeof(err), "cannot allocate input format context");
+                goto cleanup;
+            }
+            is->fmt->interrupt_callback = (AVIOInterruptCB){ check_interrupt, &stop };
+        }
         const ffj_val *inp = ir_ins->u.arr.items[i];
         const char *url = ffj_str(ffj_get(inp, "url"), NULL);
         const char *fmt_name = ffj_str(ffj_get(inp, "format"), NULL);
@@ -982,15 +1008,18 @@ ffir_receipt ffir_run_with_transform(const ffir_pipeline *p, const ffir_run_opts
         AVDictionary *dopts = NULL;
         apply_json_options(NULL, ffj_get(inp, "options"), &dopts);
 
-        input_state_t *is = &ins[n_ins];
         ret = avformat_open_input(&is->fmt, url, ifmt, &dopts);
         av_dict_free(&dopts);
+        if (stop.cancelled)
+            goto cleanup;
         if (ret < 0) {
             snprintf(err, sizeof(err), "cannot open input '%s': %s", url ? url : "", av_err2str(ret));
             rec.status = FFIR_ERR_IO;
             goto cleanup;
         }
         ret = avformat_find_stream_info(is->fmt, NULL);
+        if (stop.cancelled)
+            goto cleanup;
         if (ret < 0) {
             snprintf(err, sizeof(err), "cannot probe input '%s': %s", url, av_err2str(ret));
             rec.status = FFIR_ERR_LIBAV;
@@ -1004,7 +1033,6 @@ ffir_receipt ffir_run_with_transform(const ffir_pipeline *p, const ffir_run_opts
         if (offset && ffir_parse_time_us(offset, &is->offset_us) < 0) {
             snprintf(err, sizeof(err), "invalid input timestamp offset");
             rec.status = FFIR_ERR_SCHEMA;
-            n_ins++;
             goto cleanup;
         }
         const ffj_val *sk = ffj_get(inp, "seek");
@@ -1018,7 +1046,8 @@ ffir_receipt ffir_run_with_transform(const ffir_pipeline *p, const ffir_run_opts
             if (dur && ffir_parse_time_us(dur, &is->dur_us) == 0)
                 is->has_dur = 1;
         }
-        n_ins++;
+        if (interrupt && check_interrupt(&stop))
+            goto cleanup;
     }
 
     const ffj_val *ir_graphs = ffj_get(p->root, "graphs");
@@ -1287,7 +1316,15 @@ ffir_receipt ffir_run_with_transform(const ffir_pipeline *p, const ffir_run_opts
             input_state_t *is = &ins[ii];
             if (is->eof)
                 continue;
+            if (interrupt && check_interrupt(&stop)) {
+                ret = AVERROR_EXIT;
+                goto loop_done;
+            }
             ret = av_read_frame(is->fmt, pkt);
+            if (interrupt && stop.cancelled) {
+                ret = AVERROR_EXIT;
+                goto loop_done;
+            }
             if (ret == AVERROR_EOF) {
                 ret = 0; /* Demux EOF is normal, even if no decoder has delayed frames. */
                 is->eof = 1;
@@ -1500,6 +1537,11 @@ loop_done:
     }
 
 cleanup:
+    if (stop.cancelled) {
+        rec.ok = 0;
+        rec.status = FFIR_ERR_CANCELLED;
+        snprintf(rec.error, sizeof(rec.error), "input interrupted by callback");
+    }
     if (!rec.ok && !rec.error[0] && err[0])
         snprintf(rec.error, sizeof(rec.error), "%s", err);
     rec.frames_encoded = total_frames;
@@ -1531,4 +1573,21 @@ cleanup:
         avformat_close_input(&ins[ii].fmt);
     }
     return rec;
+}
+
+ffir_receipt ffir_run_libav(const ffir_pipeline *p, const ffir_run_opts *opts)
+{
+    return run_pipeline(p, opts, NULL, NULL, NULL);
+}
+
+ffir_receipt ffir_run_libav_interruptible(const ffir_pipeline *p, const ffir_run_opts *opts,
+                                          ffir_interrupt_cb interrupt, void *opaque)
+{
+    return run_pipeline(p, opts, NULL, interrupt, opaque);
+}
+
+ffir_receipt ffir_run_with_transform(const ffir_pipeline *p, const ffir_run_opts *opts,
+                                     ffir_transform_cb transform)
+{
+    return run_pipeline(p, opts, transform, NULL, NULL);
 }

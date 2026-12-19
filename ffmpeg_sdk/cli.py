@@ -21,11 +21,12 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 from ffmpeg_sdk import __version__
 from ffmpeg_sdk.decompile import decompile_ir
 from ffmpeg_sdk.dsl import DSLEvalError, DSLSyntaxError, load_dsl
-from ffmpeg_sdk.pipeline import Pipeline, capabilities
+from ffmpeg_sdk.pipeline import Pipeline, ValidationError, capabilities
 
 
 def _parse_set_params(items: list[str] | None) -> dict[str, str]:
@@ -236,7 +237,66 @@ def _cmd_lsp(_args: argparse.Namespace) -> int:
     return run_stdio_server()
 
 
+def _receipt_fields(receipt: Any) -> dict[str, Any]:
+    return {
+        "ok": receipt.ok,
+        "exit_codes": receipt.exit_codes,
+        "files": receipt.files,
+        "partial": receipt.partial,
+        "seconds": receipt.seconds,
+        "argvs": receipt.argvs,
+        "error": str(receipt.report) if receipt.report else None,
+    }
+
+
+def _emit_event(event: str, **fields: Any) -> None:
+    print(json.dumps({"event": event, **fields}, allow_nan=False), flush=True)
+
+
+def _stream_progress(progress: Any) -> None:
+    _emit_event(
+        "progress",
+        frame=progress.frame,
+        seconds=progress.seconds,
+        fps=progress.fps,
+        speed=progress.speed,
+        bitrate_kbps=progress.bitrate_kbps,
+        total_size=progress.total_size,
+        done=progress.done,
+    )
+
+
+def _cmd_run_jsonl(args: argparse.Namespace) -> int:
+    import asyncio
+
+    try:
+        pipe = _load_pipeline(args.ir, args.cmd, set_items=args.set)
+        receipt = asyncio.run(
+            pipe.run_async(
+                backend=args.backend,
+                check=not args.no_check,
+                probe_inputs=args.probe_inputs,
+                workdir=args.workdir,
+                overwrite=not args.no_overwrite,
+                on_progress=_stream_progress if not args.quiet and args.backend == "cli" else None,
+            )
+        )
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        # asyncio.run waits for the cancelled task to reap its worker before returning.
+        _emit_event("cancelled", ok=False)
+        return 130
+    except (Exception, SystemExit) as exc:  # noqa: BLE001 - terminal event for every failed job
+        # The DSL loader also reports invalid source and parameters via SystemExit.
+        stage = "validation" if isinstance(exc, ValidationError) else "run"
+        _emit_event("error", ok=False, error=str(exc), stage=stage)
+        return 2
+    _emit_event("receipt", **_receipt_fields(receipt))
+    return 0 if receipt.ok else 1
+
+
 def _cmd_run(args: argparse.Namespace) -> int:
+    if args.jsonl:
+        return _cmd_run_jsonl(args)
     pipe = _load_pipeline(args.ir, args.cmd, set_items=args.set)
     if not args.no_check:
         report = pipe.check(probe_inputs=args.probe_inputs, raise_on_error=False)
@@ -265,20 +325,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         on_progress=None if args.quiet else _on_progress,
     )
     if args.json:
-        print(
-            json.dumps(
-                {
-                    "ok": receipt.ok,
-                    "exit_codes": receipt.exit_codes,
-                    "files": receipt.files,
-                    "partial": receipt.partial,
-                    "seconds": receipt.seconds,
-                    "argvs": receipt.argvs,
-                    "error": str(receipt.report) if receipt.report else None,
-                },
-                indent=2,
-            )
-        )
+        print(json.dumps(_receipt_fields(receipt), indent=2))
     elif receipt.ok:
         print(f"ok ({receipt.seconds:.2f}s): {', '.join(receipt.files) or '(no files)'}")
     else:
@@ -491,7 +538,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--no-check", action="store_true", help="Skip pre-run validation")
     p_run.add_argument("--no-overwrite", action="store_true", help="Do not add -y")
     p_run.add_argument("-q", "--quiet", action="store_true", help="Suppress progress output")
-    p_run.add_argument("--json", action="store_true", help="Emit machine-readable JSON receipt")
+    run_format = p_run.add_mutually_exclusive_group()
+    run_format.add_argument(
+        "--json", action="store_true", help="Emit machine-readable JSON receipt"
+    )
+    run_format.add_argument(
+        "--jsonl", action="store_true", help="Stream progress and final outcome as JSON Lines"
+    )
     _add_set_arg(p_run)
     p_run.add_argument("cmd", nargs="*", help=".ff file or ffmpeg command after --")
     p_run.set_defaults(func=_cmd_run)
