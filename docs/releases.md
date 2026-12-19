@@ -9,7 +9,9 @@ that used that distribution name.
 ## Install from GitHub Releases
 
 These commands use the exact release files, including when registry
-publication is pending. Install the FFmpeg prerequisites in the README first.
+publication is pending. Install the [FFmpeg prerequisites](../README.md#install--quick-start)
+first. The v0.3.0 wheel predates timeline inspection and keyframed overlays.
+Use the checkout for those features and for the `examples` modules.
 
 ```sh
 python -m pip install https://github.com/kmatzen/intercut/releases/download/v0.3.0/intercut-0.3.0-py3-none-any.whl

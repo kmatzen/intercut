@@ -9,6 +9,7 @@ from xml.etree import ElementTree as ET
 import pytest
 
 import intercut as ff
+from examples import multitrack
 from ffmpeg_sdk._engine import ensure_ffir
 from ffmpeg_sdk.cli import main
 
@@ -97,6 +98,25 @@ def test_unreset_and_unknown():
     assert (v.start, v.end) == (2, 4)
     assert a.warning and a.end is None
     assert ff.from_cli("ffmpeg -i a -map 0:v:0 -c copy o.mkv").to_timeline().tracks[0].end is None
+
+
+def test_multitrack_recipe(tmp_path):
+    out = tmp_path / "review files"
+    multitrack.render(out)
+    timeline = ff.from_json(out / "plan.json").to_timeline(probe_inputs=True)
+    assert [t.start for t in timeline.tracks] == [0, F(3, 8), 0]
+    assert [t.end for t in timeline.tracks] == [3, F(19, 8), 3]
+    assert timeline.at("1/4")["tracks"][1]["clips"] == []
+    cue = timeline.at("1/2")["tracks"][1]["clips"][0]
+    assert (cue["index"], cue["source_time"], cue["clip_time"]) == (1, "1/2", "1/8")
+
+    streams = ff.probe_media(out / "review.mkv")["streams"]
+    assert [s["codec_name"] for s in streams] == ["ffv1", "pcm_s16le", "flac"]
+    assert [int(s["sample_rate"]) for s in streams[1:]] == [32000, 48000]
+    assert ET.parse(out / "timeline.svg").find(".//{*}image") is not None
+    assert "review.mkv" in (out / "review.html").read_text()
+    with pytest.raises(FileExistsError):
+        multitrack.render(out)
 
 
 @pytest.fixture
