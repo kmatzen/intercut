@@ -9,7 +9,9 @@ import intercut as ff
 
 
 def make_inputs(folder: Path) -> tuple[Path, Path]:
-    clips = folder / "base.mkv", folder / "inset.mkv"
+    # Keep 1/24 s exact. Millisecond-rounded sources can lose the last
+    # frame when the overlay is muxed into MP4.
+    clips = folder / "base.nut", folder / "inset.nut"
     for path, source in zip(clips, ("testsrc2", "smptebars")):
         pattern = f"{source}=size=320x180:rate=24:duration=3"
         subprocess.run(
