@@ -8,13 +8,18 @@ import {join} from 'node:path';
 
 const moduleURL = import.meta.resolve('@kmatzen/intercut');
 const wasmURL = import.meta.resolve('@kmatzen/intercut/video.wasm');
+const asyncURL = import.meta.resolve('@kmatzen/intercut/async');
 const page = `<!doctype html>
-<script type="importmap">{"imports":{"@kmatzen/intercut":"/video.mjs"}}</script>
+<script type="importmap">{"imports":{
+    "@kmatzen/intercut":"/video.mjs",
+    "@kmatzen/intercut/async":"/async.mjs"
+}}</script>
 <script type="module">
 try {
     const {default: init} = await import('@kmatzen/intercut');
     const {roundtrip} = await import('/roundtrip.mjs');
-    await roundtrip(init);
+    const {checkAsync} = await import('/async-roundtrip.mjs');
+    await checkAsync(await roundtrip(init));
     await new Promise((resolve, reject) => {
         const worker = new Worker('/worker.mjs', {type: 'module'});
         worker.onmessage = e => {
@@ -42,7 +47,10 @@ const assets = new Map([
     ['/', ['text/html', page]],
     ['/video.mjs', ['text/javascript', await readFile(new URL(moduleURL))]],
     ['/video.wasm', ['application/wasm', await readFile(new URL(wasmURL))]],
+    ['/async.mjs', ['text/javascript', await readFile(new URL(asyncURL))]],
+    ['/reader-worker.mjs', ['text/javascript', await readFile(new URL('./reader-worker.mjs', asyncURL))]],
     ['/roundtrip.mjs', ['text/javascript', await readFile('roundtrip.mjs')]],
+    ['/async-roundtrip.mjs', ['text/javascript', await readFile('async-roundtrip.mjs')]],
     ['/worker.mjs', ['text/javascript', workerModule]],
 ]);
 const server = createServer((request, response) => {

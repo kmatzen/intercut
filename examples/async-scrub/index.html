@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Intercut frame scrubber</title>
+<style>
+  body { margin: 2rem auto; max-width: 52rem; padding: 0 1rem; background: #101726;
+         color: #ebf2ff; font: 16px/1.5 system-ui; color-scheme: dark; }
+  h1 { margin: 0; font-size: 1.6rem; }
+  p { color: #bbcade; margin: .5rem 0 1rem; }
+  input { font: inherit; max-width: 100%; accent-color: #77dbcc; }
+  ::file-selector-button { background: #77dbcc; border: none; border-radius: .3rem;
+                           color: #101726; padding: .5rem .8rem; margin-right: .8rem; cursor: pointer; }
+  figure { margin: 1rem 0; aspect-ratio: 16/9; background: #070c15; border-radius: .5rem; }
+  canvas { width: 100%; height: 100%; object-fit: contain; vertical-align: top; }
+  output { color: #77dbcc; font-variant-numeric: tabular-nums; }
+  div { display: flex; align-items: center; gap: .8rem; margin-top: .75rem; }
+  #position { flex: 1; min-width: 0; }
+  #last { width: 5em; }
+</style>
+<h1>Intercut frame scrubber</h1>
+<p>Choose a short MP4 or Matroska clip with H.264, HEVC or FFV1 video.
+   Decoding happens on this device.</p>
+<input id="clip" type="file" accept=".mp4,.mkv" aria-label="Video file">
+<figure><canvas hidden aria-label="Decoded video frame"></canvas></figure>
+<output id="status" for="position">Choose a clip to view frame 0.</output>
+<div>
+  <label for="position">Frame</label>
+  <input id="position" type="range" min="0" max="119" value="0" disabled>
+  <label for="last">Slider max</label>
+  <input id="last" type="number" min="1" max="2147483647" value="119" required>
+</div>
+<p>Drag the slider or use the arrow keys. Adjust its maximum to explore longer clips.
+   Frame numbers start at zero. The presentation timestamp (PTS) comes from the video.</p>
+
+<script type="module">
+  import { AsyncVideoReader } from './async.mjs';
+
+  const clip = document.querySelector('#clip');
+  const position = document.querySelector('#position');
+  const last = document.querySelector('#last');
+  const status = document.querySelector('#status');
+  const canvas = document.querySelector('canvas');
+  const ctx = canvas.getContext('2d');
+  let reader, opening;
+
+  // Convert packed RGB24 to the canvas's opaque RGBA pixels.
+  function draw({ width, height, rgb }) {
+    canvas.width = width;
+    canvas.height = height;
+    const image = ctx.createImageData(width, height);
+    const { data } = image;
+    for (let i = 0, j = 0; i < rgb.length; i += 3, j += 4) {
+      data[j] = rgb[i];
+      data[j + 1] = rgb[i + 1];
+      data[j + 2] = rgb[i + 2];
+      data[j + 3] = 255;
+    }
+    ctx.putImageData(image, 0, 0);
+    canvas.hidden = false;
+  }
+
+  async function scrub() {
+    const index = position.valueAsNumber;
+    status.textContent = `Seeking frame ${index}…`;
+    try {
+      // Each readAt supersedes earlier requests, including a seek still decoding.
+      const frame = await reader.readAt(index);
+      if (!frame) throw new Error('End of video');
+      draw(frame);
+      const { width, height, pts, timeBaseNum, timeBaseDen } = frame;
+      const time = pts === null ? 'unknown' : `${pts} × ${timeBaseNum}/${timeBaseDen} s`;
+      status.textContent = `Frame ${index} · ${width} × ${height} · PTS ${time}`;
+    } catch (error) {
+      if (error.name === 'AbortError') return;
+      canvas.hidden = true;
+      status.textContent = `Frame ${index} unavailable · ${error.message}`;
+    }
+  }
+
+  position.oninput = scrub;
+  last.onchange = () => {
+    if (!last.reportValidity()) return;
+    position.max = last.value;
+    if (reader) scrub();
+  };
+
+  function release() {
+    opening?.abort();
+    reader?.close();
+    reader = undefined;
+    position.disabled = true;
+    position.value = 0;
+    canvas.hidden = true;
+    status.textContent = 'Choose a clip to view frame 0.';
+  }
+  window.onpagehide = () => {
+    release();
+    clip.value = '';
+  };
+  clip.onchange = async () => {
+    release();
+    const [file] = clip.files;
+    if (!file) return;
+    opening = new AbortController();
+    const { signal } = opening;
+    status.textContent = 'Opening clip…';
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      signal.throwIfAborted();
+      const next = await AsyncVideoReader.open(bytes, { signal });
+      if (signal.aborted) return next.close();
+      reader = next;
+      position.disabled = false;
+      await scrub();
+    } catch (error) {
+      if (!signal.aborted) status.textContent = `Could not open clip · ${error.message}`;
+    }
+  };
+</script>
+</html>

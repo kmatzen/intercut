@@ -1,4 +1,5 @@
 import init, {type VideoFrame} from '@kmatzen/intercut';
+import {AsyncVideoReader, type ReaderOptions} from '@kmatzen/intercut/async';
 
 const sdk = await init();
 const writer = new sdk.VideoWriter('/out.mkv', 64, 48, 25, 1);
@@ -12,3 +13,10 @@ if (frame?.pts != null) {
     console.log(ticks, frame.sourceSignal.format, frame.rgb.byteLength);
 }
 reader.delete();
+
+const options: ReaderOptions = {signal: new AbortController().signal};
+const asyncReader = await AsyncVideoReader.open(sdk.FS.readFile('/out.mkv'), options);
+await asyncReader.seek(0, options);
+const first: VideoFrame | null = await asyncReader.read(options);
+const preview: VideoFrame | null = await asyncReader.readAt(0, options);
+await asyncReader.close();

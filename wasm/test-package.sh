@@ -5,14 +5,15 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 package=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-cp "$root"/wasm/{roundtrip.mjs,browser.mjs,consumer.mts} "$work/"
+cp "$root"/wasm/{roundtrip.mjs,async-roundtrip.mjs,browser.mjs,consumer.mts} "$work/"
 cd "$work"
 echo '{"private":true,"type":"module"}' >package.json
 npm install --offline --ignore-scripts --no-audit --no-fund "$package"
 node --input-type=module <<'JS'
 import init from '@kmatzen/intercut';
 import {roundtrip} from './roundtrip.mjs';
-await roundtrip(init);
+import {checkAsync} from './async-roundtrip.mjs';
+await checkAsync(await roundtrip(init));
 console.log('Installed package passed in Node');
 JS
 if command -v tsc >/dev/null; then

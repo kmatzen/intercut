@@ -33,9 +33,10 @@ export async function roundtrip(init) {
         sdk.FS.unlink('/input.mkv');
     }
     checkPixels(first.rgb, rgb);
+    return bytes;
 }
 
-function checkPixels(actual, expected) {
+export function checkPixels(actual, expected) {
     if (!(actual instanceof Uint8Array) || actual.length !== expected.length ||
         actual.some((byte, i) => byte !== expected[i])) throw new Error('RGB bytes differ');
 }

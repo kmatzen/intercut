@@ -16,7 +16,8 @@ fi
 for flag in GPL NONFREE VERSION3; do
     grep -qx "#define CONFIG_$flag 0" "$out/ffmpeg/config.h"
 done
-cp "$out"/video.{mjs,wasm} "$root"/wasm/{video.d.mts,README.md} "$pkg/"
+glue=("$root"/wasm/{video.d.mts,async.d.mts,async.mjs,reader-worker.mjs,README.md})
+cp "$out"/video.{mjs,wasm} "${glue[@]}" "$pkg/"
 cp "$src/COPYING.LGPLv2.1" "$pkg/"
 cp "$emscripten/LICENSE" "$pkg/EMSCRIPTEN-LICENSE"
 cat >"$pkg/package.json" <<JSON
@@ -33,9 +34,13 @@ cat >"$pkg/package.json" <<JSON
   "types": "./video.d.mts",
   "exports": {
     ".": { "types": "./video.d.mts", "default": "./video.mjs" },
+    "./async": { "types": "./async.d.mts", "default": "./async.mjs" },
     "./video.wasm": "./video.wasm"
   },
-  "files": ["video.mjs", "video.wasm", "video.d.mts", "COPYING.LGPLv2.1", "EMSCRIPTEN-LICENSE"]
+  "files": [
+    "video.mjs", "video.wasm", "video.d.mts", "async.mjs", "async.d.mts",
+    "reader-worker.mjs", "COPYING.LGPLv2.1", "EMSCRIPTEN-LICENSE"
+  ]
 }
 JSON
 (cd "$pkg" && npm pack --ignore-scripts --pack-destination "$dist")
@@ -53,7 +58,7 @@ else
     cp -R "$src"/. "$work/ffmpeg/"
 fi
 cp "$root"/c/{ffir_video.c,ffir_video.h,ffir_video.hpp,ffir_scale.h} "$work/c/"
-cp "$root"/wasm/{build.sh,bindings.cpp,README.md} "$work/wasm/"
+cp "$root"/wasm/{build.sh,bindings.cpp} "${glue[@]}" "$work/wasm/"
 tar -czf "$dist/intercut-wasm-source-$version.tar.gz" -C "$work" c wasm ffmpeg
 (
     cd "$dist"
