@@ -1,9 +1,15 @@
 #include "ffir.h"
 
+#include <arpa/inet.h>
+#include <poll.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
+#include <libavformat/avio.h>
 #include <libavutil/log.h>
 
 static int g_fails = 0;
@@ -19,7 +25,7 @@ static void check(const char *name, int cond, const char *detail)
 }
 
 typedef struct {
-    int count;
+    atomic_int count;
     int width;
     int height;
     int pix_fmt;
@@ -50,6 +56,48 @@ static int tap_prog(const ffir_progress *p, void *ud)
     if (p->done)
         t->saw_done = 1;
     return 0;
+}
+
+static int stop_on_connection(void *opaque)
+{
+    struct pollfd listener = { *(int *)opaque, POLLIN, 0 };
+    return poll(&listener, 1, 0) == 1 && (listener.revents & POLLIN);
+}
+
+static void test_blocked_input(void)
+{
+    /* The listening socket completes the handshake but never sends any bytes.
+     * Only FFmpeg's interrupt hook can stop the open before the TCP timeout. */
+    if (!avio_find_protocol_name("tcp://127.0.0.1")) {
+        printf("skip blocked input (FFmpeg built without TCP)\n");
+        return;
+    }
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in addr = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    socklen_t size = sizeof(addr);
+    if (fd < 0 || bind(fd, (struct sockaddr *)&addr, size) ||
+        getsockname(fd, (struct sockaddr *)&addr, &size) || listen(fd, 1)) {
+        check("set up blocked input", 0, "could not listen on loopback");
+        if (fd >= 0) close(fd);
+        return;
+    }
+    char json[512], err[512] = "";
+    snprintf(json, sizeof(json),
+             "{\"ir_version\":\"1.0.0\",\"inputs\":[{\"id\":\"in0\","
+             "\"url\":\"tcp://127.0.0.1:%d?timeout=2000000\"}],"
+             "\"outputs\":[{\"id\":\"out0\",\"url\":\"unused.mkv\"}]}",
+             ntohs(addr.sin_port));
+    ffir_pipeline *pipeline = ffir_parse_json(json, err, sizeof(err));
+    ffir_receipt r = ffir_run_libav_interruptible(pipeline, NULL, stop_on_connection, &fd);
+    check("interrupt blocked input open", !r.ok && r.status == FFIR_ERR_CANCELLED, r.error);
+    ffir_free(pipeline);
+    close(fd);
+}
+
+static int stop_after_frame(void *opaque)
+{
+    const atomic_int *count = opaque;
+    return *count > 0;
 }
 
 int main(int argc, char **argv)
@@ -113,6 +161,8 @@ int main(int argc, char **argv)
     ffir_argv_free(&a);
     ffir_free(wm);
 
+    test_blocked_input();
+
     if (argc >= 3) {
         const char *in_clip = argv[1];
         const char *out_clip = argv[2];
@@ -161,6 +211,13 @@ int main(int argc, char **argv)
         ffir_receipt frec = ffir_run_libav(live, &ro);
         check("in-process RGB24 frame callback yields exact 128x72 frames and supports cancellation",
               frec.status == FFIR_ERR_CANCELLED && ft.count == 4 && ft.width == 128 && ft.height == 72,
+              frec.error);
+
+        frame_tap_t step = {0};
+        ro.userdata = &step;
+        frec = ffir_run_libav_interruptible(live, &ro, stop_after_frame, &step.count);
+        check("interrupt file input between packets",
+              !frec.ok && frec.status == FFIR_ERR_CANCELLED && step.count > 0,
               frec.error);
 
         ffir_free(live);
