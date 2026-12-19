@@ -1,5 +1,6 @@
 # Media recipes
 
+[Run renders with FastAPI and asyncio](render_api/README.md) ·
 [Reorder audio tracks](#reorder-audio-tracks) ·
 [Cut a montage](#cut-a-highlight-montage) · [Animate an inset](#animate-a-moving-inset) ·
 [Inspect streams and audio](#inspect-streams-and-audio) · [Compare pixels](#compare-pixels) ·

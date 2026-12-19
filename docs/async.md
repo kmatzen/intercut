@@ -2,13 +2,14 @@
 
 Use a [source checkout](../README.md#install--quick-start) with Python
 3.10+ or [build the JavaScript package](../wasm/README.md#asynchronous-frame-inspection).
-The v0.3.0 release predates these APIs. The Python examples use the standard
+The v0.3.0 release predates these APIs. The Python snippets here use the standard
 library and the base SDK. You can keep using synchronous graphs and `.ff`
 programs.
 
 | Goal | Entry point | What runs concurrently |
 | --- | --- | --- |
 | Render while a service or UI stays responsive | [`await job.run_async()`](#run-one-pipeline) | The subprocess runs while the event loop handles other work. |
+| Stream progress and cancel over HTTP | [FastAPI demo](../examples/render_api/README.md) | Two renders share an asyncio loop with HTTP clients. Requires FastAPI and Uvicorn. |
 | Make several independent versions | [`await ff.run_batch(...)`](async-batch.md) | Up to the chosen number of jobs run at once. Each job runs its passes in order. |
 | Overlap decoding with an awaited transform | [`async with ff.AsyncVideoReader(...)`](async-video.md) | A decoder thread can read ahead up to the prefetch limit. |
 | Scrub in a browser or Node | [`await reader.readAt(index)`](../wasm/README.md#asynchronous-frame-inspection) | One worker owns a decoder. Only the latest pending preview matters. |

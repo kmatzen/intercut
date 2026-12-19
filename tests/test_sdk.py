@@ -287,3 +287,14 @@ def test_agent_cli(tmp_path):
     bad_ir.write_text("{}")
     error = invoke("run", "--ir", str(bad_ir), expected=2)
     assert not error["ok"] and error["error"]
+
+
+def test_plan_resolves_file_inputs_and_preserves_lavfi():
+    pattern = "testsrc2=size=64x48:rate=24/1:duration=1"
+    job = ffmpeg_sdk.from_cli([
+        "ffmpeg", "-f", "lavfi", "-i", pattern, "-i", "relative.mkv",
+        "-map", "0:v:0", "-c:v", "ffv1", "output.mkv",
+    ])
+    args = job.plan()[0]
+    sources = [args[i + 1] for i, token in enumerate(args) if token == "-i"]
+    assert sources == [pattern, str(Path("relative.mkv").resolve())]

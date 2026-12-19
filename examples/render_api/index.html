@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Intercut · Render queue</title>
+<style>
+  :root {color-scheme:dark; font:16px system-ui; background:#101726; color:#ebf2ff}
+  body {max-width:46rem; margin:8vh auto; padding:0 1rem}
+  header, form, article div {display:flex; align-items:center; flex-wrap:wrap; gap:1rem}
+  header {justify-content:space-between; color:#77dbcc; letter-spacing:.14em; font-weight:700}
+  h1 {font-size:clamp(2rem,7vw,3rem); letter-spacing:-.05em; margin-bottom:0}
+  p, output {color:#b4c6dc}
+  form, article {background:#1a263b; border:1px solid #35455d; padding:1.2rem; border-radius:12px}
+  form {margin:2rem 0; align-items:end}
+  button, input, select {font:inherit; padding:.6rem .8rem; border-radius:6px; border:1px solid #54667f; background:#101726}
+  input,select {display:block; margin-top:.4rem}
+  button, a {cursor:pointer; color:#77dbcc}
+  button:disabled {opacity:.6}
+  form button {background:#77dbcc; color:#101726; font-weight:700; margin-left:auto}
+  article {margin:1rem 0}
+  progress, video {width:100%; margin-top:1rem; accent-color:#77dbcc}
+  article div :last-child {margin-left:auto}
+  small {display:block; margin-top:.5rem; color:#b4c6dc}
+  #error {color:#ffa7af}
+</style>
+<header>INTERCUT <a href="/docs">API</a></header>
+<h1>Render queue</h1>
+<p>Two renders can run at once. Leave this page open to watch their progress.</p>
+<form>
+  <label>Width<select name="width"><option>640</option><option>320</option></select></label>
+  <label>Seconds<input name="seconds" type="number" min="1" max="30" value="8" required></label>
+  <button>Start render</button>
+</form>
+<p role="alert" id="error"></p>
+<section aria-label="Renders"></section>
+<template>
+  <article>
+    <div><strong></strong><output></output><button>Cancel</button></div>
+    <progress></progress>
+    <small></small>
+    <video hidden controls playsinline></video>
+  </article>
+</template>
+<script type="module">
+const form = document.querySelector('form');
+const error = document.querySelector('#error');
+async function request(path, options) {
+  const response = await fetch(path, options);
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.detail);
+  return data;
+}
+form.onsubmit = async e => {
+  e.preventDefault();
+  error.textContent = '';
+  const width = Number(form.elements.width.value);
+  const seconds = Number(form.elements.seconds.value);
+  try {
+    const job = await request('/renders', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({width, seconds})
+    });
+    watch(job, width);
+  } catch (err) { error.textContent = err.message; }
+};
+function watch(job, width) {
+  const path = '/renders/' + job.id;
+  const card = document.querySelector('template').content.firstElementChild.cloneNode(true);
+  const cancel = card.querySelector('button');
+  const label = card.querySelector('output');
+  const bar = card.querySelector('progress');
+  card.querySelector('strong').textContent = width + ' px · ' + job.id.slice(0,8);
+  document.querySelector('section').prepend(card);
+  const events = new EventSource(path + '/events');
+  cancel.onclick = async () => {
+    cancel.disabled = true;
+    try { await request(path, {method:'DELETE'}); }
+    catch (err) { error.textContent = err.message; cancel.disabled = false; }
+  };
+  events.onerror = () => { label.textContent = events.readyState === 2 ? 'Disconnected' : 'Reconnecting…'; };
+  events.onmessage = event => {
+    const data = JSON.parse(event.data);
+    label.textContent = data.state;
+    bar.max = data.limit;
+    bar.value = data.video ? data.limit : Math.max(0, data.seconds);
+    card.querySelector('small').textContent =
+      'Frame ' + data.frame + ' · ' + data.seconds.toFixed(2) + ' s encoded · ' + data.limit + ' s limit';
+    if (['succeeded','failed','cancelled'].includes(data.state)) {
+      events.close();
+      cancel.hidden = true;
+    }
+    if (data.video) {
+      const video = card.querySelector('video');
+      video.src = data.video;
+      video.hidden = false;
+    }
+  };
+}
+</script>
+</html>
