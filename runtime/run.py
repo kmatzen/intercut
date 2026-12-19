@@ -89,7 +89,7 @@ def plan(ir: dict, workdir: Path | str, overwrite: bool = True) -> list[list[str
     total = passes(ir)
     runs = []
     for n in range(1, total + 1):
-        argv = _absolute_inputs(rt.emit(ir))
+        argv = _absolute_inputs(rt.emit(ir), ir.get("inputs", []))
         if total > 1:
             argv = _rewrite_pass(argv, n)
         if "pipe:2" in argv:
@@ -100,7 +100,7 @@ def plan(ir: dict, workdir: Path | str, overwrite: bool = True) -> list[list[str
     return runs
 
 
-def _absolute_inputs(argv: list[str]) -> list[str]:
+def _absolute_inputs(argv: list[str], inputs: list[dict]) -> list[str]:
     """Resolve the tokens after `-i` against the caller's directory, and leave the rest.
 
     An output path stays as written, which means ffmpeg resolves it in the run directory:
@@ -108,13 +108,16 @@ def _absolute_inputs(argv: list[str]) -> list[str]:
     and the caller cleans up one path. An input resolves where the caller stood, because
     that is where the file is.
     """
+    sources = iter(inputs)
     out, i = [], 0
     while i < len(argv):
         tok = argv[i]
         out.append(tok)
         if tok == "-i" and i + 1 < len(argv):
             src = argv[i + 1]
-            if "://" not in src and not src.startswith("pipe:"):
+            # lavfi inputs are filter expressions, even when they contain slashes.
+            fmt = next(sources, {}).get("format")
+            if fmt != "lavfi" and "://" not in src and not src.startswith("pipe:"):
                 out.append(str((Path.cwd() / src).resolve()))
             else:
                 out.append(src)
