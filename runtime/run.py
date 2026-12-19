@@ -15,8 +15,10 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -204,6 +206,21 @@ def run(
     return receipt
 
 
+def stop_worker(child, *, force: bool = False) -> None:
+    """Stop a worker started in its own session, including wrapper descendants."""
+    try:
+        if os.name == "posix":
+            # The leader may already have exited with a child holding the pipes.
+            os.killpg(child.pid, signal.SIGKILL if force else signal.SIGTERM)
+        elif child.returncode is None:
+            if force:
+                child.kill()
+            else:
+                child.terminate()
+    except ProcessLookupError:
+        pass
+
+
 def _run_pass(argv: list[str], receipt: Receipt, on_progress) -> tuple[int, str]:
     wd = receipt.workdir
     if on_progress is not None:
@@ -215,6 +232,7 @@ def _run_pass(argv: list[str], receipt: Receipt, on_progress) -> tuple[int, str]
             stderr=subprocess.PIPE,
             text=True,
             bufsize=1,
+            start_new_session=os.name == "posix",
         )
         assert proc.stdout is not None and proc.stderr is not None
 
@@ -224,12 +242,20 @@ def _run_pass(argv: list[str], receipt: Receipt, on_progress) -> tuple[int, str]
 
         t_err = threading.Thread(target=_drain_stderr, daemon=True)
         t_err.start()
-        for event in progress_mod.parse_stream(iter(proc.stdout)):
-            receipt.progress.append(event)
-            on_progress(event)
-        t_err.join()
+        try:
+            for event in progress_mod.parse_stream(iter(proc.stdout)):
+                receipt.progress.append(event)
+                on_progress(event)
+            rc = proc.wait()
+        except BaseException:
+            stop_worker(proc, force=True)
+            proc.wait()
+            raise
+        finally:
+            t_err.join()
+            proc.stdout.close()
+            proc.stderr.close()
         stderr_text = "".join(stderr_chunks)
-        rc = proc.wait()
     else:
         res = subprocess.run(argv, cwd=str(wd), capture_output=True, text=True, check=False)
         stderr_text = res.stderr

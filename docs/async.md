@@ -122,7 +122,9 @@ sequenceDiagram
 ```
 
 Cancellation stops the active FFmpeg, ffprobe or libav subprocess and
-prevents later passes from starting. Synchronous helper builds and preflight
+prevents later passes from starting. On POSIX, workers run in a separate
+session so cancellation reaches wrappers and their children in the same
+process group. Synchronous helper builds and preflight
 code already running in a thread may finish in the background. A timeout
 can take longer than its requested duration while the process exits.
 

@@ -104,7 +104,7 @@ def test_validation_and_failure_receipts(clip, tmp_path):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Uses a local executable and POSIX signals")
-@pytest.mark.parametrize("mode", ["callback", "cancel", "timeout", "probe"])
+@pytest.mark.parametrize("mode", ["callback", "cancel", "timeout", "probe", "wrapper", "sync"])
 def test_cancel_reaps_blocked_child(tmp_path, monkeypatch, mode):
     # The child reports its PID and working directory, fills stderr beyond the
     # pipe buffer, then blocks. One case forces escalation to a hard stop.
@@ -112,11 +112,17 @@ def test_cancel_reaps_blocked_child(tmp_path, monkeypatch, mode):
     helper = tmp_path / ("ffprobe" if mode == "probe" else "ffmpeg")
     helper.write_text(
         f"""#!{sys.executable}
-import os, signal, sys, time
+import os, signal, subprocess, sys, time
 from pathlib import Path
 if {mode == "timeout"}:
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
 Path({str(marker)!r}).write_text(str(os.getpid()) + '\\n' + os.getcwd())
+if {mode == "wrapper"}:
+    # This descendant inherits both pipes and refuses a graceful stop.
+    subprocess.Popen([sys.executable, "-c",
+        "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+        "print('progress=continue', flush=True); time.sleep(30)"])
+    time.sleep(30)
 sys.stderr.write("x" * 300000)
 print("frame=1\\nprogress=continue", flush=True)
 time.sleep(30)
@@ -132,7 +138,7 @@ time.sleep(30)
         started = asyncio.Event()
 
         async def callback(event):
-            assert event.frame == 1
+            assert event.frame == 1 or mode == "wrapper"
             if mode == "callback":
                 raise RuntimeError("observer failed")
             started.set()
@@ -165,7 +171,15 @@ time.sleep(30)
             with pytest.raises(asyncio.CancelledError):
                 await task
 
-    asyncio.run(asyncio.wait_for(scenario(), 15))
+    if mode == "sync":
+
+        def fail(event):
+            raise RuntimeError("observer failed")
+
+        with pytest.raises(RuntimeError, match="observer failed"):
+            job.run(check=False, ffmpeg=str(helper), on_progress=fail)
+    else:
+        asyncio.run(asyncio.wait_for(scenario(), 15))
     pid, directory = marker.read_text().splitlines()
     with pytest.raises(ProcessLookupError):
         os.kill(int(pid), 0)

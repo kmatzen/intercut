@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -18,23 +19,17 @@ async def _stop(spawn: asyncio.Task[asyncio.subprocess.Process]) -> None:
     await asyncio.wait([spawn])
     if spawn.cancelled() or spawn.exception() is not None:
         return  # Startup failed before a handle existed.
+    from run import stop_worker
+
     child = spawn.result()
-    if child.returncode is None:
-        try:
-            child.terminate()
-        except ProcessLookupError:
-            pass
+    stop_worker(child)
     # Draining both pipes matters even after exit: wait() alone can deadlock on
     # a paused StreamReader when a progress callback fails or the caller leaves.
     drain = asyncio.create_task(child.communicate())
     try:
         await asyncio.wait_for(asyncio.shield(drain), timeout=1)
     except asyncio.TimeoutError:
-        if child.returncode is None:
-            try:
-                child.kill()
-            except ProcessLookupError:
-                pass
+        stop_worker(child, force=True)
         await drain
 
 
@@ -79,6 +74,7 @@ async def _invoke(
         asyncio.create_subprocess_exec(
             *argv,
             cwd=cwd,
+            start_new_session=os.name == "posix",
             stdin=subprocess.PIPE if data is not None else subprocess.DEVNULL,
             stdout=subprocess.PIPE if capture or on_progress is not None else subprocess.DEVNULL,
             stderr=subprocess.PIPE,
