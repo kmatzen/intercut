@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "intercut"
-version = "0.4.1"
-description = "Build, validate and run FFmpeg pipelines in Python. Read video frames with their presentation timestamps."
+version = "0.4.2"
+description = "Build FFmpeg graphs in Python or the .ff language, validate before rendering and decode frames asynchronously."
 readme = "docs/PYPI.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
