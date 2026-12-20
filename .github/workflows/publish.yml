@@ -46,6 +46,7 @@ jobs:
         with:
           node-version: '24'
       - name: Fetch only the published release files and check each digest
+        id: release
         env:
           TAG: ${{ inputs.tag }}
           GH_REPO: ${{ github.repository }}
@@ -56,6 +57,7 @@ jobs:
           fi
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           version=${TAG#v}
+          echo "version=$version" >> "$GITHUB_OUTPUT"
           gh release view "$TAG" --json isDraft,isPrerelease | jq -e '(.isDraft or .isPrerelease) | not'
           gh release download "$TAG" --dir release --pattern SHA256SUMS --pattern WASM-SHA256SUMS \
             --pattern "intercut-$version-py3-none-any.whl" --pattern "intercut-$version.tar.gz" \
@@ -91,14 +93,37 @@ jobs:
         run: |
           python3 .github/update_formula.py release/python/*.tar.gz
           git diff -- Formula/intercut.rb
+      - name: Install the matching public Python package in an empty environment
+        if: steps.pypi.outputs.published == 'true'
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        working-directory: ${{ runner.temp }}
+        run: |
+          python3 -m venv python-client
+          python-client/bin/pip install --only-binary=:all: --index-url https://pypi.org/simple "intercut==$VERSION"
+          python-client/bin/pip check
+          python-client/bin/intercut --version | grep -Fx "intercut $VERSION"
+      - name: Install the matching public npm package and load WebAssembly
+        if: steps.npm.outputs.published == 'true'
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        working-directory: ${{ runner.temp }}
+        run: |
+          mkdir node-client
+          cd node-client
+          echo '{"private":true}' > package.json
+          npm install --ignore-scripts --no-fund --no-audit --registry=https://registry.npmjs.org "@kmatzen/intercut@$VERSION"
+          node --input-type=module -e 'import init from "@kmatzen/intercut"; await init()'
       - name: Summarize the public registry checks
         env:
           PYPI: ${{ steps.pypi.outputs.published }}
           NPM: ${{ steps.npm.outputs.published }}
         run: |
-          echo '### Public files match this GitHub Release' >> "$GITHUB_STEP_SUMMARY"
-          echo "- PyPI: ${PYPI:-unchecked}" >> "$GITHUB_STEP_SUMMARY"
-          echo "- npmjs: ${NPM:-unchecked}" >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo '### Public registry digest checks'
+            echo "- PyPI match: ${PYPI:-unchecked}"
+            echo "- npmjs match: ${NPM:-unchecked}"
+          } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'workflow_dispatch' && inputs.registry != 'check'
         with:
