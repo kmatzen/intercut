@@ -161,7 +161,7 @@ def check_native_outputs(src: Path, reference: Path, td: Path) -> None:
     )
 
 
-def check_route_limits(a: Path, b: Path, td: Path) -> None:
+def check_route_limits(a: Path, td: Path) -> None:
     # Use the C worker directly, including for plans a front end would reject.
     def run(plan: dict) -> dict:
         proc = subprocess.run(
@@ -174,6 +174,41 @@ def check_route_limits(a: Path, b: Path, td: Path) -> None:
         )
         return json.loads(proc.stdout)
 
+    def timing(path: Path, index: int) -> dict:
+        return json.loads(
+            subprocess.check_output(
+                [
+                    "ffprobe",
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    f"v:{index}",
+                    "-show_entries",
+                    "stream=time_base,sample_aspect_ratio:packet=pts,dts,duration",
+                    "-of",
+                    "json",
+                    path,
+                ]
+            )
+        )
+
+    # FFV1 in Matroska carries the aspect ratio and default duration in the container.
+    b = td / "anamorphic.mkv"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=96x64:rate=24:duration=0.5,setsar=4/3",
+            "-c:v",
+            "ffv1",
+            b,
+        ],
+        check=True,
+    )
     explicit, implicit = td / "explicit.mkv", td / "implicit.mkv"
     inputs = [{"id": f"clip{i}", "url": str(a if i < 16 else b)} for i in range(17)]
     source = {"select": {"kind": "media", "file": "clip16", "media": "video"}}
@@ -183,14 +218,18 @@ def check_route_limits(a: Path, b: Path, td: Path) -> None:
     result = run(plan)
     check(
         "stream 33 selects named input 17",
-        result["ok"] and decoded_md5(explicit, "v:32") == decoded_md5(b, "v:0"),
+        result["ok"]
+        and decoded_md5(explicit, "v:32") == decoded_md5(b, "v:0")
+        and timing(explicit, 32) == timing(b, 0),
         result["error"],
     )
     if result["ok"]:
         result = run(ffmpeg_sdk.remux(explicit, implicit).to_ir())
         check(
             "implicit copy preserves stream 33",
-            result["ok"] and decoded_md5(implicit, "v:32") == decoded_md5(b, "v:0"),
+            result["ok"]
+            and decoded_md5(implicit, "v:32") == decoded_md5(b, "v:0")
+            and timing(implicit, 32) == timing(b, 0),
             result["error"],
         )
 
@@ -265,7 +304,7 @@ def main() -> int:
                 f"v={decoded_md5(cli_rmx, 'v:0')} vs {decoded_md5(c_rmx, 'v:0')}",
             )
         check_native_outputs(a, cli_rmx, td)
-        check_route_limits(a, b, td)
+        check_route_limits(a, td)
 
         cli_tr, c_tr = td / "cli_tr.mkv", td / "c_tr.mkv"
         r2a = ffmpeg_sdk.transcode(

@@ -616,6 +616,24 @@ static int open_encoder_for_stream(out_state_t *os, out_stream_t *ost,
     return 0;
 }
 
+static int init_copy_stream(out_state_t *os, out_stream_t *ost, const AVStream *src)
+{
+    AVStream *dst = avformat_new_stream(os->fmt, NULL);
+    if (!dst)
+        return AVERROR(ENOMEM);
+    int ret = avcodec_parameters_copy(dst->codecpar, src->codecpar);
+    if (ret < 0)
+        return ret;
+    dst->codecpar->codec_tag = 0;
+    dst->time_base = src->time_base;
+    /* Matroska uses the stream rate for DefaultDuration. Both the rate and
+     * container-level pixel aspect ratio live outside AVCodecParameters. */
+    dst->avg_frame_rate = src->avg_frame_rate;
+    dst->sample_aspect_ratio = src->sample_aspect_ratio;
+    ost->ost = dst;
+    return 0;
+}
+
 static int open_bsfs(out_stream_t *ost, const AVCodecParameters *par, char *err, size_t err_cap)
 {
     const ffj_val *bsfs = ffj_get(ost->ir_stream, "bitstream_filters");
@@ -1267,14 +1285,11 @@ static ffir_receipt run_pipeline(const ffir_pipeline *p, const ffir_run_opts *op
                     ost->src_stream_idx = st_i;
 
                     if (is_copy && !skip_mux) {
-                        ost->ost = avformat_new_stream(os->fmt, NULL);
-                        if (!ost->ost || avcodec_parameters_copy(ost->ost->codecpar, ist->codecpar) < 0) {
+                        if (init_copy_stream(os, ost, ist) < 0) {
                             snprintf(err, sizeof(err), "cannot copy stream %d for output %d", st_i, out_idx);
                             rec.status = FFIR_ERR_LIBAV;
                             goto cleanup;
                         }
-                        ost->ost->codecpar->codec_tag = 0;
-                        ost->ost->time_base = ist->time_base;
                         ret = open_bsfs(ost, ist->codecpar, err, sizeof(err));
                         if (ret < 0) {
                             rec.status = ret == AVERROR(ENOSYS) ? FFIR_ERR_UNSUPPORTED : FFIR_ERR_LIBAV;
@@ -1354,14 +1369,11 @@ static ffir_receipt run_pipeline(const ffir_pipeline *p, const ffir_run_opts *op
                 ost->is_copy = 1;
                 ost->src_in_idx = 0;
                 ost->src_stream_idx = (int)si;
-                ost->ost = avformat_new_stream(os->fmt, NULL);
-                if (!ost->ost || avcodec_parameters_copy(ost->ost->codecpar, ifc->streams[si]->codecpar) < 0) {
+                if (init_copy_stream(os, ost, ifc->streams[si]) < 0) {
                     snprintf(err, sizeof(err), "cannot copy stream %u for output %d", si, out_idx);
                     rec.status = FFIR_ERR_LIBAV;
                     goto cleanup;
                 }
-                ost->ost->codecpar->codec_tag = 0;
-                ost->ost->time_base = ifc->streams[si]->time_base;
                 os->n_streams++;
             }
         }
