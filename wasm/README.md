@@ -1,22 +1,22 @@
 # Intercut for JavaScript and TypeScript
 
-**Intercut makes complex FFmpeg graphs readable.** A single `-filter_complex`
-string can scale a camera feed, place it over a screen recording and control
-which timestamps survive. Tracking the labels and timing flags gets tricky
-as the graph grows. With [Intercut](https://github.com/kmatzen/intercut), write
-the edit as a **`.ff` program** or build the same graph in **Python**.
+`@kmatzen/intercut` reads and writes video frames in Node and browsers.
+It includes a WebAssembly build of FFmpeg, so you can open a local clip,
+seek to a frame and draw it on a canvas without uploading the video or
+installing FFmpeg.
 
-**This npm package decodes the results locally in Node or a browser** with
-FFmpeg compiled to WebAssembly. Give it a clip and a
-frame number to get RGB pixels, dimensions and the presentation timestamp.
-Build a thumbnail picker, scrubber or contact sheet without uploading
-footage or installing FFmpeg. Decoding can run in a worker so the UI stays
-responsive.
+You can use the reader on its own or with the rest of
+[Intercut](https://github.com/kmatzen/intercut). For instance, FFmpeg can
+resize a webcam video and overlay it on a screen recording in one pass.
+The connections between those streams can be hard to follow in a long
+`-filter_complex` string. You can write the graph in a `.ff` file or build it
+in Python, then use this package to preview the result in a browser.
 
 ![The Sun, TESS and Earth at frames 24, 60 and 96 of a five-second NASA montage](https://raw.githubusercontent.com/kmatzen/intercut/main/docs/images/shots.webp)
 
-These are frames 24, 60 and 96 from a [24 fps NASA montage](https://github.com/kmatzen/intercut/blob/main/docs/space.md).
-Use the frame's timestamp for timing on variable-rate footage.
+Here are frames 24, 60 and 96 of a [NASA montage](https://github.com/kmatzen/intercut/blob/main/docs/space.md).
+At 24 fps, they fall at 1, 2.5 and 4 seconds. If the frame rate varies,
+use the timestamp returned with each frame.
 
 ## Extract a frame in Node
 
@@ -24,8 +24,8 @@ Use the frame's timestamp for timing on variable-rate footage.
 npm install @kmatzen/intercut
 ```
 
-Save this as `frame.mjs`. It decodes in a worker, prints the source time in
-seconds and saves a PPM image using just the Node standard library.
+Save the following as `frame.mjs`. It uses a worker to decode one frame,
+prints the dimensions and timestamp, and saves the pixels as a PPM image.
 
 ```js
 import { readFile, writeFile } from "node:fs/promises";
@@ -46,8 +46,8 @@ try {
 }
 ```
 
-Run it with a short H.264 video. The first frame is index zero. Use a
-fresh output directory or move `frame.ppm` before running again.
+Try it with a short H.264 video. Frame numbers start at zero. The script
+won't overwrite `frame.ppm`, so move the file before running it again.
 
 ```sh
 node frame.mjs clip.mp4 0
@@ -56,20 +56,20 @@ node frame.mjs clip.mp4 0
 To sample several frames, reuse the reader and await each `readAt` in turn.
 See the [contact sheet example](https://github.com/kmatzen/intercut/blob/main/examples/native/strip.mjs).
 
-## What the package supports
+## Formats and memory use
 
-- **Read** H.264, HEVC and FFV1 video from MP4 or Matroska. Each frame owns
-  a packed RGB24 `Uint8Array` that stays valid after the reader closes.
-- **Write** RGB24 frames to a lossless FFV1 video in Matroska at a fixed rate.
-- **Run locally** with ES modules and bundled TypeScript declarations. The
-  complete clip must fit in memory. This build has no audio, network protocols
-  or general FFmpeg filter graph support.
+The reader decodes H.264, HEVC and FFV1 video in MP4 or Matroska. Each
+frame has its own `Uint8Array` of RGB24 pixels. You can keep using the
+array after closing the reader. The writer takes RGB24 frames and saves
+a lossless FFV1 video in Matroska at a fixed frame rate.
 
-## How frames fit into an Intercut pipeline
+The entire clip has to fit in memory. The WebAssembly build doesn't
+include audio, network protocols or FFmpeg's filter graph engine.
 
-Suppose your app previews a screen recording with a camera inset. On the
-backend, the [`.ff` language](https://github.com/kmatzen/intercut/blob/main/docs/dsl.md)
-names the streams and makes the timing decision explicit.
+## Previewing a picture-in-picture edit
+
+Here's how the webcam overlay looks on the server in
+[Intercut's `.ff` language](https://github.com/kmatzen/intercut/blob/main/docs/dsl.md).
 
 ```ff
 screen = open("clip.mp4")
@@ -79,20 +79,24 @@ picture = overlay(screen.v, inset, x: "W-w-8", y: "H-h-8", sync: "primary")
 picture -> "mix.mkv" { codec("ffv1", media: "video") }
 ```
 
-The screen supplies the timestamps, even with a different camera frame
-rate. Render this program with the [Python package](https://pypi.org/project/intercut/)
-or construct the graph in Python. In JavaScript, run `node frame.mjs mix.mkv 0`
-to inspect the first frame. Graph compilation runs outside this npm package.
+The camera might record at 30 fps while the screen runs at 24 fps.
+`sync: "primary"` uses the screen recording's timestamps. The
+[Python package](https://pypi.org/project/intercut/) can run this program
+or build the same graph with Python objects. Once you have `mix.mkv`,
+`node frame.mjs mix.mkv 0` extracts the first frame.
 
-In a [six-task study of the development build](https://github.com/kmatzen/intercut/blob/main/benchmarks/agents/first-attempts.md),
-GPT-6.3 Astra and GPT-6 Luna got **59/60 first attempts right with `.ff`
-and 45/60 with raw FFmpeg** when each tool had a short syntax reference.
-Without a reference the scores were 0/60 and 42/60 respectively. The grader
-checked decoded media and timing over repeated trials of the same tasks.
+If you're using a coding agent to write the edit, include a short example.
+In [our tests](https://github.com/kmatzen/intercut/blob/main/benchmarks/agents/first-attempts.md)
+with GPT-6.3 Astra and GPT-6 Luna, 59 of 60 first attempts passed with
+`.ff` and 45 of 60 with raw FFmpeg when both tools had a short syntax
+reference. Without one, the models passed none of the 60 attempts with
+`.ff` and 42 with FFmpeg. We repeated six tasks on a development build
+and checked the decoded video, audio and timing.
 
-The Python SDK also supports [asynchronous decoding](https://github.com/kmatzen/intercut/blob/main/docs/async-video.md),
+The JavaScript reader returns RGB bytes in CPU memory. For server-side
+frame processing, Python also supports [asynchronous decoding](https://github.com/kmatzen/intercut/blob/main/docs/async-video.md),
 NumPy views and [CUDA DLPack](https://github.com/kmatzen/intercut/blob/main/docs/video.md#cuda-dlpack)
-for CuPy and PyTorch. The JavaScript reader returns CPU-accessible RGB bytes.
+for CuPy and PyTorch.
 
 ## Inspect a frame in a browser
 
@@ -140,7 +144,7 @@ for the original, the worker's copy, the decoder and frames you keep.
 ### Try the interactive scrubber
 
 The [scrubber](https://github.com/kmatzen/intercut/blob/main/examples/async-scrub/index.html)
-uses four adjacent runtime files. From the repository root in Bash, run
+uses four adjacent runtime files. You can try it from a Bash shell in the repository root.
 
 ```sh
 mkdir -p build/async-scrub/public
