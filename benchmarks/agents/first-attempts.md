@@ -42,6 +42,11 @@ commands itself nor request a second hint.
 
 ## Interpretation
 
+The `.ff` reference showed `sync: "primary"`, which implements the
+requested overlay timing. The FFmpeg reference listed options and warned
+about trailing frames but left the combination to the model. This
+difference makes it hard to separate syntax from the help each model got.
+
 Nine of the fifteen guided FFmpeg misses involved the mixed-rate overlay.
 One Luna batch failed all six tasks. The one guided .ff miss was a
 track-selection error that the model repaired. Without a reference both
