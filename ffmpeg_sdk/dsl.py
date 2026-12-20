@@ -2137,6 +2137,10 @@ class _Evaluator:
                 return lv > rv
             if op == ">=":
                 return lv >= rv
+        except ArithmeticError as exc:
+            raise DSLEvalError(
+                str(exc), source=source, line=expr.line, col=expr.col
+            ) from exc
         except TypeError as exc:
             raise DSLTypeError(
                 f"cannot apply {op!r} to {_type_label(lv)} and {_type_label(rv)}",

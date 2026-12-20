@@ -96,6 +96,7 @@ intercut catalog helpers
 | Import FFmpeg arguments, check a file, run a saved plan or set up editor support | [CLI and language server](docs/cli.md) |
 | Composite different frame rates and assert output PTS | [Overlay clocks and verification](docs/sync.md) |
 | Repair missing stream maps and unavailable encoders | [Structured diagnostics](docs/diagnostics.md) |
+| Scrub a montage, edit parameters or watch a render in a terminal | [Interactive CLI](docs/tui.md) |
 | Follow track timing, inspect frames or change a keyframe | [Timelines and composition](docs/timeline.md) |
 | Read frames, process pixels or work with HDR and CUDA DLPack | [Video sessions](docs/video.md) |
 | Seek and build a contact sheet with an installed library | [C, C++ and Node](docs/native.md) |
@@ -138,6 +139,11 @@ intercut timeline examples/montage.ff -o timeline.svg
 intercut timeline examples/pip_grid.ff --expand --at 1
 intercut timeline examples/animated.ff --at 1.5
 ```
+
+In an interactive terminal, run `intercut tui examples/montage.ff --at 1.75`
+to inspect the first crossfade. Press **x** for the filter branches,
+**2** for the active source clocks and **q** to quit. Run
+[`intercut tui`](docs/tui.md) without arguments to open the catalog.
 
 [Run an asynchronous edit](docs/async.md), stream CLI progress, or try
 the [browser scrubber](wasm/README.md#try-the-interactive-scrubber).

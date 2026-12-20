@@ -32,12 +32,19 @@ def _safe(label, ascii):
 
 
 def terminal(timeline, width, expanded, ascii, at):
+    lines, _ = terminal_rows(timeline, width, expanded, ascii, at)
+    return "\n".join(lines)
+
+
+def terminal_rows(timeline, width, expanded, ascii, at):
+    """Return the text diagram and the row index of each output track."""
     if not 40 <= width <= 500:
         raise ValueError("Timeline width must be between 40 and 500")
     lo, hi = bounds(timeline.tracks)
     size = min(36, width // 3)
     n = width - size - 1
     lines = []
+    headings = []
     block, thin, mark, cursor, branch = (
         ("#", "-", "*", "|", "+") if ascii else ("━", "─", "◆", "│", "├")
     )
@@ -72,6 +79,7 @@ def terminal(timeline, width, expanded, ascii, at):
         ticks[start : start + len(text)] = text
     row("time" if at is None else "@ " + _seconds(at) + "s", ticks)
     for track in timeline.tracks:
+        headings.append(len(lines))
         name = f"{track.media[0].upper()}{track.index} {Path(track.output).name}"
         row(name, bar(track.start or F(0), track.end, block))
         if track.warning:
@@ -131,7 +139,7 @@ def terminal(timeline, width, expanded, ascii, at):
                     row(indent + f"  {layer.node}.{prop}{value}", cells)
         for effect in track.effects:
             row("  " + effect.name, bar(effect.start, effect.end, mark))
-    return "\n".join(lines)
+    return lines, headings
 
 
 def html_view(timeline, svg, at, still):

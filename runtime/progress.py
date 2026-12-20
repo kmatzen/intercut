@@ -25,7 +25,7 @@ OPTIONAL_FLOAT = {"fps"}
 # `bitrate= 251.6kbits/s` carries its unit in the value; out_time is hh:mm:ss.micro.
 # Both are typed here once, so a caller never splits a progress string.
 BITRATE_RE = re.compile(r"^\s*([\d.]+)\s*(kbits/s|Mbits/s|bits/s)\s*$")
-CLOCK_RE = re.compile(r"^(\d+):(\d\d):(\d\d)(?:\.(\d+))?$")
+CLOCK_RE = re.compile(r"^(-?)(\d+):(\d\d):(\d\d)(?:\.(\d+))?$")
 
 
 class ProgressSchemaError(ValueError):
@@ -42,7 +42,7 @@ class Progress:
     total_size: int | None = None
     out_time_us: int | None = None
     out_time_ms: int | None = None
-    out_time: str | None = None
+    out_time: float | None = None
     dup_frames: int | None = None
     drop_frames: int | None = None
     speed: float | None = None
@@ -93,9 +93,11 @@ def _coerce(key: str, raw: str) -> object:
     if base == "out_time":
         m = CLOCK_RE.match(raw.strip())
         if not m:
-            raise ProgressSchemaError(f"out_time={raw!r} is not hh:mm:ss[.ffffff]")
-        h, mi, sec, frac = m.groups()
-        return int(h) * 3600 + int(mi) * 60 + int(sec) + float(f"0.{frac}" if frac else 0)
+            raise ProgressSchemaError(f"out_time={raw!r} is not [-]hh:mm:ss[.ffffff]")
+        # Reordered frames can put the first muxer timestamp just before zero.
+        sign, h, mi, sec, frac = m.groups()
+        seconds = int(h) * 3600 + int(mi) * 60 + int(sec) + float(f"0.{frac}" if frac else 0)
+        return -seconds if sign else seconds
     return raw
 
 
