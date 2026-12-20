@@ -18,6 +18,7 @@
 #include <libavfilter/buffersink.h>
 #include <libavfilter/buffersrc.h>
 #include <libavformat/avformat.h>
+#include <libavutil/avstring.h>
 #include <libavutil/avutil.h>
 #include <libavutil/channel_layout.h>
 #include <libavutil/dict.h>
@@ -120,14 +121,17 @@ static double now_sec(void)
 static int64_t parse_bitrate(const char *s)
 {
     if (!s || !s[0])
-        return 0;
+        return -1;
     char *end = NULL;
     double v = strtod(s, &end);
-    if (!end || end == s)
-        return 0;
+    if (end == s || (*end && end[1]))
+        return -1;
     if (*end == 'k' || *end == 'K') v *= 1000.0;
     else if (*end == 'm' || *end == 'M') v *= 1000000.0;
     else if (*end == 'g' || *end == 'G') v *= 1000000000.0;
+    else if (*end) return -1;
+    if (!isfinite(v) || v < 0 || v >= (double)INT64_MAX)
+        return -1;
     return (int64_t)llround(v);
 }
 
@@ -409,21 +413,91 @@ static AVRational prepare_decoded_frame(input_state_t *in, int si, AVFrame *fram
     return samples;
 }
 
-static int apply_json_options(void *obj, const ffj_val *opts, AVDictionary **dict)
+/* Keep strings intact, including long codec parameter lists and protocol headers.
+ * Only the textual representation of a JSON number needs a scratch buffer. */
+static const char *option_value(const ffj_val *value, char *buf, size_t cap)
 {
-    if (!opts || opts->type != FFJ_OBJECT)
+    if (value->type == FFJ_STRING)
+        return value->u.s;
+    if (value->type == FFJ_BOOL)
+        return value->u.b ? "true" : "false";
+    if (value->type == FFJ_NUMBER && isfinite(value->u.n)) {
+        snprintf(buf, cap, "%.17g", value->u.n);
+        return buf;
+    }
+    return NULL;
+}
+
+/* Apply options to the actual context before any output is opened. A demuxer
+ * and its protocol may only become known during avformat_open_input, in which
+ * case we pass a dictionary and check the unconsumed entries afterwards. */
+static int apply_json_options(const ffj_val *opts, const char *scope, void *ctx,
+                              AVDictionary **dict, int skip_pix_fmt, char *err, size_t err_cap)
+{
+    if (!opts)
         return 0;
-    char vbuf[256];
+    if (opts->type != FFJ_OBJECT) {
+        snprintf(err, err_cap, "%s options must be an object", scope);
+        return AVERROR(EINVAL);
+    }
     for (size_t i = 0; i < opts->u.obj.len; i++) {
-        const char *k = opts->u.obj.keys[i];
-        if (!ffj_as_string(opts->u.obj.vals[i], vbuf, sizeof(vbuf)))
+        const char *key = opts->u.obj.keys[i];
+        if (skip_pix_fmt && !strcmp(key, "pix_fmt"))
             continue;
+        char buf[64];
+        const char *value = option_value(opts->u.obj.vals[i], buf, sizeof(buf));
+        if (!value) {
+            snprintf(err, err_cap, "%s option '%s' requires a scalar value", scope, key);
+            return AVERROR(EINVAL);
+        }
+        /* Format and codec contexts expose options for both directions. */
+        const AVClass *format = avformat_get_class();
+        const AVOption *option = NULL;
         if (dict)
-            av_dict_set(dict, k, vbuf, 0);
-        else if (obj)
-            av_opt_set(obj, k, vbuf, AV_OPT_SEARCH_CHILDREN);
+            option = av_opt_find(&format, key, NULL, 0, AV_OPT_SEARCH_FAKE_OBJ);
+        else if (ctx)
+            option = av_opt_find(ctx, key, NULL, 0, AV_OPT_SEARCH_CHILDREN);
+        int direction = option ? option->flags & (AV_OPT_FLAG_ENCODING_PARAM |
+                                                  AV_OPT_FLAG_DECODING_PARAM) : 0;
+        int ret;
+        if (direction == (dict ? AV_OPT_FLAG_ENCODING_PARAM : AV_OPT_FLAG_DECODING_PARAM))
+            ret = AVERROR_OPTION_NOT_FOUND;
+        else if (dict)
+            ret = av_dict_set(dict, key, value, AV_DICT_MATCH_CASE);
+        else if (ctx)
+            ret = av_opt_set(ctx, key, value, AV_OPT_SEARCH_CHILDREN);
+        else
+            ret = AVERROR_OPTION_NOT_FOUND;
+        if (ret < 0) {
+            snprintf(err, err_cap, "%s option '%s': %s", scope, key, av_err2str(ret));
+            return ret;
+        }
     }
     return 0;
+}
+
+/* Some string options (e.g. encoder presets) are checked only at open time.
+ * Report the requested keys, never protocol credentials or option values. */
+static void append_option_keys(char *err, size_t cap, const ffj_val *opts)
+{
+    if (!opts || opts->type != FFJ_OBJECT)
+        return;
+    for (size_t i = 0; i < opts->u.obj.len; i++)
+        av_strlcatf(err, cap, "%s%s", i ? ", " : " (options: ", opts->u.obj.keys[i]);
+    if (opts->u.obj.len)
+        av_strlcat(err, ")", cap);
+}
+
+static const char *copy_encoder_option(const ffj_val *stream)
+{
+    const ffj_val *opts = ffj_get(stream, "options");
+    if (opts && opts->type != FFJ_OBJECT)
+        return "options";
+    if (opts && opts->u.obj.len)
+        return opts->u.obj.keys[0];
+    if (ffj_get(stream, "pix_fmt"))
+        return "pix_fmt";
+    return ffj_get(stream, "rc") ? "rc" : NULL;
 }
 
 static int write_mux_packet(out_state_t *os, out_stream_t *ost, AVPacket *pkt,
@@ -652,6 +726,22 @@ static int open_encoder_for_stream(out_state_t *os, out_stream_t *ost,
     if (!ctx)
         return AVERROR(ENOMEM);
 
+    const ffj_val *sopts = ffj_get(s, "options");
+    const ffj_val *pf = ffj_get(s, "pix_fmt");
+    const ffj_val *pf_opt = ffj_get(sopts, "pix_fmt");
+    if (pf && pf_opt && strcmp(ffj_str(pf, ""), ffj_str(pf_opt, ""))) {
+        snprintf(err, err_cap, "conflicting encoder option 'pix_fmt'");
+        avcodec_free_context(&ctx);
+        return AVERROR(EINVAL);
+    }
+    if (!pf)
+        pf = pf_opt;
+    enum AVPixelFormat want = pf ? av_get_pix_fmt(ffj_str(pf, "")) : AV_PIX_FMT_NONE;
+    if (pf && (ost->media != AVMEDIA_TYPE_VIDEO || want == AV_PIX_FMT_NONE)) {
+        snprintf(err, err_cap, "invalid encoder option 'pix_fmt'");
+        avcodec_free_context(&ctx);
+        return AVERROR(EINVAL);
+    }
     if (ost->media == AVMEDIA_TYPE_VIDEO) {
         if (sink_ctx) {
             ctx->width = av_buffersink_get_w(sink_ctx);
@@ -673,13 +763,8 @@ static int open_encoder_for_stream(out_state_t *os, out_stream_t *ost,
         }
         /* Preserve the last packet duration, including for variable-rate inputs. */
         ctx->flags |= AV_CODEC_FLAG_FRAME_DURATION;
-        const char *pf = ffj_str(ffj_get(s, "pix_fmt"), NULL);
-        if (!pf)
-            pf = ffj_str(ffj_get(ffj_get(s, "options"), "pix_fmt"), NULL);
         if (pf) {
-            enum AVPixelFormat want = av_get_pix_fmt(pf);
-            if (want != AV_PIX_FMT_NONE)
-                ctx->pix_fmt = want;
+            ctx->pix_fmt = want;
         } else {
             const void *list = NULL;
             int n = 0;
@@ -720,37 +805,50 @@ static int open_encoder_for_stream(out_state_t *os, out_stream_t *ost,
     if (os->fmt->oformat->flags & AVFMT_GLOBALHEADER)
         ctx->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
 
-    AVDictionary *enc_opts = NULL;
+    int ret = 0;
     const ffj_val *rc = ffj_get(s, "rc");
     char vbuf[64];
     if (rc && rc->type == FFJ_OBJECT) {
         const ffj_val *crf = ffj_get(rc, "crf");
         const ffj_val *br = ffj_get(rc, "bitrate");
         const ffj_val *qs = ffj_get(rc, "qscale");
-        if (crf && ffj_as_string(crf, vbuf, sizeof(vbuf)))
-            av_dict_set(&enc_opts, "crf", vbuf, 0);
-        if (br && ffj_as_string(br, vbuf, sizeof(vbuf)))
-            ctx->bit_rate = parse_bitrate(vbuf);
-        if (qs && qs->type == FFJ_NUMBER) {
+        if (crf) {
+            const char *value = option_value(crf, vbuf, sizeof(vbuf));
+            ret = value ? av_opt_set(ctx, "crf", value, AV_OPT_SEARCH_CHILDREN) : AVERROR(EINVAL);
+            if (ret < 0) {
+                snprintf(err, err_cap, "encoder option 'crf': %s", av_err2str(ret));
+                avcodec_free_context(&ctx);
+                return ret;
+            }
+        }
+        if (br) {
+            ctx->bit_rate = parse_bitrate(option_value(br, vbuf, sizeof(vbuf)));
+            if (ctx->bit_rate < 0) {
+                snprintf(err, err_cap, "invalid encoder option 'bitrate'");
+                avcodec_free_context(&ctx);
+                return AVERROR(EINVAL);
+            }
+        }
+        if (qs) {
+            if (qs->type != FFJ_NUMBER || !isfinite(qs->u.n) || qs->u.n < 0 ||
+                qs->u.n > (double)INT_MAX / FF_QP2LAMBDA) {
+                snprintf(err, err_cap, "invalid encoder option 'qscale'");
+                avcodec_free_context(&ctx);
+                return AVERROR(EINVAL);
+            }
             ctx->flags |= AV_CODEC_FLAG_QSCALE;
             ctx->global_quality = (int)llround(qs->u.n * (double)FF_QP2LAMBDA);
         }
     }
-    const ffj_val *sopts = ffj_get(s, "options");
-    if (sopts && sopts->type == FFJ_OBJECT) {
-        for (size_t i = 0; i < sopts->u.obj.len; i++) {
-            const char *k = sopts->u.obj.keys[i];
-            if (!strcmp(k, "pix_fmt"))
-                continue;
-            if (ffj_as_string(sopts->u.obj.vals[i], vbuf, sizeof(vbuf)))
-                av_dict_set(&enc_opts, k, vbuf, 0);
-        }
+    ret = apply_json_options(sopts, "encoder", ctx, NULL, 1, err, err_cap);
+    if (ret < 0) {
+        avcodec_free_context(&ctx);
+        return ret;
     }
-
-    int ret = avcodec_open2(ctx, enc, &enc_opts);
-    av_dict_free(&enc_opts);
+    ret = avcodec_open2(ctx, enc, NULL);
     if (ret < 0) {
         snprintf(err, err_cap, "failed to open encoder '%s': %s", enc->name, av_err2str(ret));
+        append_option_keys(err, err_cap, sopts);
         avcodec_free_context(&ctx);
         return ret;
     }
@@ -814,12 +912,19 @@ static int open_bsfs(out_stream_t *ost, const AVCodecParameters *par, char *err,
         int ret = av_bsf_alloc(f, &ctx);
         if (ret < 0)
             return ret;
-        apply_json_options(ctx->priv_data, ffj_get(b, "options"), NULL);
+        const ffj_val *opts = ffj_get(b, "options");
+        ret = apply_json_options(opts, "bitstream filter", f->priv_class ? ctx->priv_data : NULL,
+                                 NULL, 0, err, err_cap);
+        if (ret < 0) {
+            av_bsf_free(&ctx);
+            return ret;
+        }
         ret = avcodec_parameters_copy(ctx->par_in, par);
         if (ret >= 0)
             ret = av_bsf_init(ctx);
         if (ret < 0) {
-            snprintf(err, err_cap, "bsf '%s' init failed: %s", name, av_err2str(ret));
+            snprintf(err, err_cap, "bitstream filter '%s' init failed: %s", name, av_err2str(ret));
+            append_option_keys(err, err_cap, opts);
             av_bsf_free(&ctx);
             return ret;
         }
@@ -1221,14 +1326,28 @@ static ffir_receipt run_pipeline(const ffir_pipeline *p, const ffir_run_opts *op
         const char *fmt_name = ffj_str(ffj_get(inp, "format"), NULL);
         const AVInputFormat *ifmt = fmt_name ? av_find_input_format(fmt_name) : NULL;
         AVDictionary *dopts = NULL;
-        apply_json_options(NULL, ffj_get(inp, "options"), &dopts);
-
+        const ffj_val *input_opts = ffj_get(inp, "options");
+        ret = apply_json_options(input_opts, "demuxer", NULL, &dopts, 0, err, sizeof(err));
+        if (ret < 0) {
+            av_dict_free(&dopts);
+            rec.status = FFIR_ERR_SCHEMA;
+            goto cleanup;
+        }
         ret = avformat_open_input(&is->fmt, url, ifmt, &dopts);
+        const AVDictionaryEntry *unused = av_dict_iterate(dopts, NULL);
+        if (ret >= 0 && unused) {
+            snprintf(err, sizeof(err), "unrecognized demuxer or protocol option '%s'", unused->key);
+            av_dict_free(&dopts);
+            rec.status = FFIR_ERR_UNSUPPORTED;
+            goto cleanup;
+        }
         av_dict_free(&dopts);
         if (stop.cancelled)
             goto cleanup;
         if (ret < 0) {
-            snprintf(err, sizeof(err), "cannot open input '%s': %s", url ? url : "", av_err2str(ret));
+            snprintf(err, sizeof(err), "cannot open input '%s' with demuxer: %s",
+                     url ? url : "", av_err2str(ret));
+            append_option_keys(err, sizeof(err), input_opts);
             rec.status = FFIR_ERR_IO;
             goto cleanup;
         }
@@ -1307,6 +1426,12 @@ static ffir_receipt run_pipeline(const ffir_pipeline *p, const ffir_run_opts *op
             if (ret < 0 || !os->fmt) {
                 snprintf(err, sizeof(err), "cannot allocate output '%s': %s",
                          url ? url : "", av_err2str(ret));
+                rec.status = FFIR_ERR_LIBAV;
+                goto cleanup;
+            }
+            ret = apply_json_options(ffj_get(o, "options"), "muxer", os->fmt, NULL, 0,
+                                     err, sizeof(err));
+            if (ret < 0) {
                 rec.status = FFIR_ERR_LIBAV;
                 goto cleanup;
             }
@@ -1395,6 +1520,12 @@ static ffir_receipt run_pipeline(const ffir_pipeline *p, const ffir_run_opts *op
                 }
                 const char *cname = ffj_str(ffj_get(s, "codec"), codec_default);
                 int is_copy = cname && !strcmp(cname, "copy");
+                const char *key = is_copy && !skip_mux ? copy_encoder_option(s) : NULL;
+                if (key) {
+                    rec.status = FFIR_ERR_UNSUPPORTED;
+                    snprintf(err, sizeof(err), "encoder option '%s' cannot apply to stream copy", key);
+                    goto cleanup;
+                }
                 const ffj_val *bsfs = ffj_get(s, "bitstream_filters");
                 if (!skip_mux && (!is_copy || gid) && bsfs && bsfs->type == FFJ_ARRAY &&
                     bsfs->u.arr.len) {
@@ -1591,12 +1722,10 @@ static ffir_receipt run_pipeline(const ffir_pipeline *p, const ffir_run_opts *op
                     goto cleanup;
                 }
             }
-            AVDictionary *mopts = NULL;
-            apply_json_options(NULL, ffj_get(o, "options"), &mopts);
-            ret = avformat_write_header(os->fmt, &mopts);
-            av_dict_free(&mopts);
+            ret = avformat_write_header(os->fmt, NULL);
             if (ret < 0) {
-                snprintf(err, sizeof(err), "write_header failed for '%s': %s", url, av_err2str(ret));
+                snprintf(err, sizeof(err), "muxer write_header failed for '%s': %s", url, av_err2str(ret));
+                append_option_keys(err, sizeof(err), ffj_get(o, "options"));
                 rec.status = FFIR_ERR_LIBAV;
                 goto cleanup;
             }
