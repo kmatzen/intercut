@@ -98,12 +98,6 @@ of clips.
 
 ## Asynchronous decoding
 
-The [storyboard](https://github.com/kmatzen/intercut/blob/main/examples/use_cases.py)
-below uses `VideoReader` and NumPy to sample eight frames from a
-[NASA montage](https://github.com/kmatzen/intercut/blob/main/docs/space.md).
-
-![Eight frames from a NASA montage showing the Sun, TESS and Earth in presentation order](https://raw.githubusercontent.com/kmatzen/intercut/main/docs/images/storyboard.png)
-
 `AsyncVideoReader` decodes frames on a separate thread. While your code
 works on one frame, the reader can prepare the next. This example limits
 prefetching to two frames and prints the presentation time and size of
@@ -123,10 +117,18 @@ asyncio.run(inspect("clip.mp4"))
 ```
 
 `frame.timestamp` gives seconds as a `Fraction`, or `None` when unknown.
-Use `ff.VideoReader` for random access by presentation index.
 
-For a NumPy view of a CPU frame, install `intercut[frames]` and call
-`frame.numpy()`. The array is read-only by default.
+## NumPy and CUDA
+
+For random access, `ff.VideoReader` lets you select frames by their index
+in presentation order. To get a NumPy view of a CPU frame, install
+`intercut[frames]` and call `frame.numpy()`. The array is read-only by default.
+
+The [storyboard](https://github.com/kmatzen/intercut/blob/main/examples/use_cases.py)
+below uses `VideoReader` and NumPy to sample eight frames from a
+[NASA montage](https://github.com/kmatzen/intercut/blob/main/docs/space.md).
+
+![Eight frames from a NASA montage showing the Sun, TESS and Earth in presentation order](https://raw.githubusercontent.com/kmatzen/intercut/main/docs/images/storyboard.png)
 
 If you're running a model on an NVIDIA GPU, you can decode with
 `device="cuda"` and pass frames to `cupy.from_dlpack(frame)` or
