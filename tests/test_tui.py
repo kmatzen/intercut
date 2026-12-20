@@ -217,13 +217,17 @@ def test_interactive_cli_in_pty():
             try:
                 data = b""
                 deadline = time.monotonic() + 15
-                for marker, keys in [(b"pty.mp4", b"2"), (b"xfade", b"q")]:
-                    while marker not in data:
-                        assert child.poll() is None and time.monotonic() < deadline, data
-                        if select.select([master], [], [], 0.25)[0]:
-                            data += os.read(master, 8192)
-                    os.write(master, keys)
-                assert child.wait(timeout=10) == 0
+                actions = [(b"pty.mp4", b"2"), (b"xfade", b"q")]
+                # Keep draining the master through endwin(). On macOS, restoring
+                # terminal settings can block until the output queue is empty.
+                while child.poll() is None:
+                    assert time.monotonic() < deadline, data
+                    if select.select([master], [], [], 0.1)[0]:
+                        data += os.read(master, 8192)
+                        if actions and actions[0][0] in data:
+                            _, keys = actions.pop(0)
+                            os.write(master, keys)
+                assert not actions and child.returncode == 0, data
             finally:
                 if child.poll() is None:
                     child.kill()
