@@ -894,9 +894,9 @@ def parse(argv: list[str]) -> tuple[dict, list[str]]:
 
         base, spec = split_spec(tok)
         media = media_of(spec)
-        # With explicit maps the first row may be an unrelated graph pad
-        # or an audio stream. Keep bare encoder flags with their media.
-        if map_at and spec is None:
+        # A bare encoder flag can precede the first -map. Keep it with its
+        # media even when the first row is a different track or a graph pad.
+        if seen_input and spec is None:
             if base in {"-ar", "-ac", "-sample_fmt", "-channel_layout", "-ch_layout"}:
                 media = "audio"
             elif base in {
@@ -1108,7 +1108,15 @@ def parse(argv: list[str]) -> tuple[dict, list[str]]:
             else:
                 owner = stream_for(media)
             opts = owner.setdefault("options", {})
-            opts[key] = int(v) if v.lstrip("-").isdigit() else v
+            # -ac is a CLI channel count. libavcodec accepts the corresponding
+            # default channel layout (1c = mono, 2c = stereo). Keep the original
+            # flag and value in written for exact CLI emission.
+            if seen_input and media == "audio" and base == "-ac" and v.isdigit():
+                opts["ch_layout"] = f"{int(v)}c"
+            else:
+                if seen_input and media == "audio" and base == "-channel_layout":
+                    key = "ch_layout"
+                opts[key] = int(v) if v.lstrip("-").isdigit() else v
             record_written(owner, tok, v)
         elif tok == "-shortest":
             pout.setdefault("shortest", {})["enabled"] = True

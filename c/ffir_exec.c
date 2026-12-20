@@ -862,7 +862,6 @@ static int open_encoder_for_stream(out_state_t *os, out_stream_t *ost,
             if (!ok)
                 ctx->sample_fmt = fmts[0];
         }
-        ctx->time_base = (AVRational){1, ctx->sample_rate};
     }
 
     if (os->fmt->oformat->flags & AVFMT_GLOBALHEADER)
@@ -873,6 +872,9 @@ static int open_encoder_for_stream(out_state_t *os, out_stream_t *ost,
         avcodec_free_context(&ctx);
         return ret;
     }
+    /* -ar can change the sample clock after the decoder defaults were copied. */
+    if (ost->media == AVMEDIA_TYPE_AUDIO && !ffj_get(sopts, "time_base"))
+        ctx->time_base = (AVRational){1, ctx->sample_rate};
     ret = avcodec_open2(ctx, enc, NULL);
     if (ret < 0) {
         snprintf(err, err_cap, "failed to open encoder '%s': %s", enc->name, av_err2str(ret));
@@ -1064,6 +1066,48 @@ static const AVCodec *find_output_codec_for_pad(const ffir_pipeline *p, const ch
     return NULL;
 }
 
+/* A labelled pad must negotiate the encoder's output rate and layout before
+ * graph configuration. Changing only the encoder would mislabel its samples. */
+static int constrain_audio_sink(AVFilterContext *sink, const AVCodec *enc, const ffj_val *s,
+                                char *err, size_t cap)
+{
+    const ffj_val *opts = ffj_get(s, "options");
+    const ffj_val *layout = ffj_get(opts, "ch_layout");
+    if (!layout && !ffj_get(opts, "ar"))
+        return 0;
+    AVCodecContext *ctx = avcodec_alloc_context3(enc);
+    if (!ctx)
+        return AVERROR(ENOMEM);
+    int ret = set_encoder_options(ctx, s, err, cap);
+    if (ret < 0)
+        goto done;
+    if (ffj_get(opts, "ar")) {
+        ret = av_opt_set_array(sink, "samplerates", AV_OPT_SEARCH_CHILDREN,
+                               0, 1, AV_OPT_TYPE_INT, &ctx->sample_rate);
+        if (ret == AVERROR_OPTION_NOT_FOUND)
+            ret = av_opt_set_bin(sink, "sample_rates", (const uint8_t *)&ctx->sample_rate,
+                                 sizeof(ctx->sample_rate), AV_OPT_SEARCH_CHILDREN);
+        if (ret < 0) {
+            snprintf(err, cap, "cannot constrain audio option 'ar': %s", av_err2str(ret));
+            goto done;
+        }
+    }
+    if (layout) {
+        ret = av_opt_set_array(sink, "channel_layouts", AV_OPT_SEARCH_CHILDREN,
+                               0, 1, AV_OPT_TYPE_CHLAYOUT, &ctx->ch_layout);
+        if (ret == AVERROR_OPTION_NOT_FOUND) {
+            char buf[64];
+            ret = av_opt_set(sink, "ch_layouts", option_value(layout, buf, sizeof(buf)),
+                             AV_OPT_SEARCH_CHILDREN);
+        }
+        if (ret < 0)
+            snprintf(err, cap, "cannot constrain audio option 'ch_layout': %s", av_err2str(ret));
+    }
+done:
+    avcodec_free_context(&ctx);
+    return ret;
+}
+
 /* Both explicit filters and implicit encoder conversions receive sample PTS. */
 static void audio_source_args(char *args, size_t cap, const AVCodecContext *dec)
 {
@@ -1173,6 +1217,11 @@ static int configure_filter_graph(const ffir_pipeline *p, const ffj_val *g_ir,
         if (tenc) {
             const void *list = NULL;
             int n = 0;
+            if (mt == AVMEDIA_TYPE_AUDIO) {
+                ret = constrain_audio_sink(sink_ctx, tenc, settings, err, err_cap);
+                if (ret < 0)
+                    goto fail;
+            }
             if (mt == AVMEDIA_TYPE_AUDIO &&
                 avcodec_get_supported_config(NULL, tenc, AV_CODEC_CONFIG_SAMPLE_FORMAT, 0, &list, &n) >= 0 &&
                 list && n > 0) {

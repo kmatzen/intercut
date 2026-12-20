@@ -31,6 +31,12 @@ no PTS, the decoder tries its best-effort timestamp, then continues from
 the preceding sample or uses the shifted stream start for the first frame.
 Stream copy keeps the packet clock and the requested input offset.
 
+For an imported command such as `-map 0:a:0 -ac 1 -ar 16000 -c:a pcm_s16le`,
+Intercut translates the channel count into FFmpeg's default layout for
+that count (mono here). The native backend resamples the audio and uses
+the output sample rate for the encoder clock. This also works when the
+map selects a labelled audio pad. Exporting the command keeps `-ac 1`.
+
 ## Mapping outputs
 
 Explicit maps run in the order they were written. For example, in a

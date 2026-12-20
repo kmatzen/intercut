@@ -15,7 +15,7 @@ def capture(*args):
 
 
 def audio_packets(path):
-    entries = "stream=codec_name,sample_rate,time_base:packet=pts,dts,duration"
+    entries = "stream=codec_name,sample_rate,channels,time_base:packet=pts,dts,duration"
     probe = ["ffprobe", "-v", "error", "-select_streams", "a", "-show_packets"]
     return json.loads(capture(*probe, "-show_entries", entries, "-of", "json", path))
 
@@ -29,6 +29,29 @@ def compare_pcm(reference, native):
     info = audio_packets(reference)
     assert audio_packets(native) == info
     return info
+
+
+@pytest.mark.parametrize(
+    "route",
+    [
+        ["-map", "0:a:0"],
+        ["-filter_complex", "[0:a]anull[speech]", "-map", "[speech]"],
+    ],
+)
+def test_mapped_speech_resamples_on_the_output_clock(tmp_path, route):
+    src = tmp_path / "stereo.mkv"
+    tone = ["-f", "lavfi", "-i", "sine=r=48000:d=1"]
+    capture("ffmpeg", "-v", "error", *tone, "-ac", "2", "-c:a", "pcm_s16le", src)
+    reference, actual = tmp_path / "cli.nut", tmp_path / "libav.nut"
+    args = ["-i", str(src), *route, "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le"]
+    capture("ffmpeg", "-v", "error", *args, reference)
+    job = ff.from_cli(["ffmpeg", *args, str(actual)])
+    assert "-ac" in job.to_argv() and "-ch_layout" not in job.to_argv()
+    job.run(backend="libav", probe_inputs=True, raise_on_error=True)
+    info = compare_pcm(reference, actual)
+    assert info["streams"][0]["channels"] == 1
+    assert info["streams"][0]["sample_rate"] == "16000"
+    assert sum(p["duration"] for p in info["packets"]) == 16000
 
 
 @pytest.mark.parametrize("rate", [44100, 48000])

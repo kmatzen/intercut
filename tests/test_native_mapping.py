@@ -99,26 +99,33 @@ def test_concrete_graph_preserves_per_track_codecs(inputs, tmp_path):
     assert signature(actual) == signature(reference)
 
 
-def test_unscoped_video_options_when_mapping_audio_first(inputs, tmp_path):
+@pytest.mark.parametrize("options_first", [False, True])
+def test_unscoped_video_options_when_mapping_audio_first(inputs, tmp_path, options_first):
     out = tmp_path / "audio-first.mkv"
-    args = [
-        "-map",
-        "0:a:1",
-        "-map",
-        "1:v",
-        "-c:a",
-        "copy",
-        "-c:v",
-        "libx264",
-        "-preset",
-        "ultrafast",
-        "-g",
-        "1",
-    ]
+    maps = ["-map", "0:a:1", "-map", "1:v"]
+    codecs = ["-c:a", "copy", "-c:v", "libx264"]
+    opts = ["-preset", "ultrafast", "-g", "1"]
+    args = opts + maps + codecs if options_first else maps + codecs + opts
     job = ff.from_cli(["ffmpeg", *inputs, *args, str(out)])
     job.run(backend="libav", overwrite=False, raise_on_error=True)
     streams = ff.probe_media(out)["streams"]
     assert [s["codec_name"] for s in streams] == ["pcm_s16le", "h264"]
+    flags = subprocess.check_output(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-select_streams",
+            "v",
+            "-show_entries",
+            "packet=flags",
+            "-of",
+            "csv=p=0",
+            out,
+        ],
+        timeout=10,
+    ).splitlines()
+    assert len(flags) > 1 and all(b"K" in flag for flag in flags)
 
 
 def test_mapped_pad_negotiates_requested_format(inputs, tmp_path):
