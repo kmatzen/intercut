@@ -52,12 +52,13 @@ def main():
             rf"intercut-{re.escape(version)}\.([a-z][a-z0-9_]*)\.bottle\.tar\.gz",
             args.bottle.name,
         )
-        if args.local or not name or not args.bottle.is_file():
-            parser.error("expected a matching release bottle and a public source URL")
+        if not name or not args.bottle.is_file():
+            parser.error("expected a matching release bottle")
+        root_url = args.bottle.resolve().parent.as_uri() if args.local else f"{RELEASES}/v{version}"
         checksum = hashlib.sha256(args.bottle.read_bytes()).hexdigest()
         block = (
             '  bottle do\n'
-            f'    root_url "{RELEASES}/v{version}"\n'
+            f'    root_url "{root_url}"\n'
             f'    sha256 {name[1]}: "{checksum}"\n'
             '  end\n\n'
         )

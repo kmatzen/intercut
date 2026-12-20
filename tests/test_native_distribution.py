@@ -85,3 +85,9 @@ def test_formula_pins_bottle_to_matching_version(tmp_path):
     assert formula.read_text() == content
     subprocess.run([sys.executable, script, "--local", dist, formula], check=True)
     assert "bottle do" not in formula.read_text()
+    formula.write_text(content)
+    subprocess.run([*cmd, "--local"], check=True)
+    local = formula.read_text()
+    assert f'root_url "{bottle.parent.as_uri()}"' in local
+    assert f'url "{dist.as_uri()}"' in local
+    assert local.count("bottle do") == 1

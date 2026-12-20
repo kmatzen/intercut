@@ -86,8 +86,6 @@ jobs:
         run: |
           (cd dist && shasum -a 256 -c SHA256SUMS)
           brew tap kmatzen/intercut "$GITHUB_WORKSPACE"
-          # A local bottle path does not carry the explicit formula name used by brew install.
-          brew trust --formula kmatzen/intercut/intercut
           formula="$(brew --repo kmatzen/intercut)/Formula/intercut.rb"
           python3 .github/update_formula.py --local dist/intercut-*.tar.gz "$formula"
           export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_AUTOREMOVE=1
@@ -100,11 +98,18 @@ jobs:
           test "${#bottles[@]}" -eq 1
           bottle="${bottles[0]}"
           test -f "$bottle"
+          mv "$bottle" "$GITHUB_WORKSPACE/native/${bottle/--/-}"
           brew uninstall kmatzen/intercut/intercut
-          brew install "./$bottle"
+          # Exercise the same bottle URL layout and checksum used for a release.
+          (
+            cd "$GITHUB_WORKSPACE"
+            cp Formula/intercut.rb "$formula"
+            python3 .github/update_formula.py --local dist/intercut-*.tar.gz "$formula" --bottle native/*.bottle.tar.gz
+          )
+          brew install kmatzen/intercut/intercut
+          brew info --json=v2 kmatzen/intercut/intercut | jq -e '.formulae[0].installed[0].poured_from_bottle'
           brew test kmatzen/intercut/intercut
           "$(brew --prefix kmatzen/intercut/intercut)/libexec/bin/python" -I "$GITHUB_WORKSPACE/.github/check_native.py"
-          mv "$bottle" "$GITHUB_WORKSPACE/native/${bottle/--/-}"
       - name: Build and test the macOS wheel
         run: |
           "$(brew --prefix python@3.14)/bin/python3.14" -m venv "$RUNNER_TEMP/client"
