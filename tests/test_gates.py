@@ -332,6 +332,17 @@ def test_progress_rejects_a_field_the_schema_does_not_admit():
         progress_mod.parse("frame=1\nnonsense_field=2\nprogress=end\n")
 
 
+def test_negative_muxer_progress_before_zero():
+    early, last = progress_mod.parse(
+        "out_time_us=-41667\nout_time=-00:00:00.041667\nprogress=continue\n"
+        "out_time_us=1250000\nout_time=00:00:01.250000\nprogress=end\n"
+    )
+    assert early.out_time == early.seconds == -0.041667 and not early.done
+    assert last.out_time == last.seconds == 1.25 and last.done
+    with pytest.raises(progress_mod.ProgressSchemaError):
+        progress_mod.parse("out_time=--00:00:00.5\nprogress=continue\n")
+
+
 def test_progress_before_first_muxed_packet():
     stream = """frame=0
 bitrate=N/A
