@@ -78,6 +78,7 @@ typedef struct {
 
 typedef struct {
     const ffj_val *ir_stream;
+    const char *codec_name;
     enum AVMediaType media;
     int is_copy;
     int from_graph;
@@ -207,12 +208,26 @@ static const ffj_val *media_settings(const ffj_val *o, enum AVMediaType media)
 
 /* A parsed -map [pad] can have its codec on a separate -c:v/-c:a record.
  * Resolve this before sink negotiation as well as when opening the encoder. */
-static const ffj_val *pad_settings(const ffj_val *o, const ffj_val *s, enum AVMediaType media)
+static int has_stream_options(const ffj_val *s)
 {
+    return ffj_get(s, "options") || ffj_get(s, "pix_fmt") || ffj_get(s, "rc") ||
+           ffj_get(s, "frames") || ffj_get(s, "bitstream_filters");
+}
+
+static const ffj_val *pad_settings(const ffj_val *o, const ffj_val *s, enum AVMediaType media,
+                                   const char **codec)
+{
+    *codec = ffj_str(ffj_get(s, "codec"), ffj_str(ffj_get(o, "codec_default"), NULL));
     if (ffj_get(s, "map_index") && !ffj_get(s, "codec") && !ffj_get(s, "media")) {
         const ffj_val *settings = media_settings(o, media);
-        if (settings)
-            return settings;
+        if (settings) {
+            *codec = ffj_str(ffj_get(settings, "codec"), *codec);
+            /* Older imports may put unscoped options on the pad instead of
+             * its codec record. Never silently discard a second option set. */
+            if (has_stream_options(s) && has_stream_options(settings))
+                return NULL;
+            return has_stream_options(s) ? s : settings;
+        }
     }
     return s;
 }
@@ -459,6 +474,17 @@ static int apply_json_options(const ffj_val *opts, const char *scope, void *ctx,
             option = av_opt_find(ctx, key, NULL, 0, AV_OPT_SEARCH_CHILDREN);
         int direction = option ? option->flags & (AV_OPT_FLAG_ENCODING_PARAM |
                                                   AV_OPT_FLAG_DECODING_PARAM) : 0;
+        if (option && ctx && !strcmp(scope, "encoder")) {
+            enum AVMediaType media = ((AVCodecContext *)ctx)->codec_type;
+            int flags = option->flags & (AV_OPT_FLAG_VIDEO_PARAM | AV_OPT_FLAG_AUDIO_PARAM |
+                                         AV_OPT_FLAG_SUBTITLE_PARAM);
+            if (flags && ((media == AVMEDIA_TYPE_AUDIO && !(flags & AV_OPT_FLAG_AUDIO_PARAM)) ||
+                          (media == AVMEDIA_TYPE_VIDEO && !(flags & AV_OPT_FLAG_VIDEO_PARAM)))) {
+                snprintf(err, err_cap, "encoder option '%s' does not apply to %s", key,
+                         av_get_media_type_string(media));
+                return AVERROR(EINVAL);
+            }
+        }
         int ret;
         if (direction == (dict ? AV_OPT_FLAG_ENCODING_PARAM : AV_OPT_FLAG_DECODING_PARAM))
             ret = AVERROR_OPTION_NOT_FOUND;
@@ -701,6 +727,43 @@ static int encode_and_mux(out_state_t *os, out_stream_t *ost, AVFrame *frame,
     return ret;
 }
 
+static int set_encoder_options(AVCodecContext *ctx, const ffj_val *s, char *err, size_t err_cap)
+{
+    int ret = 0;
+    const ffj_val *rc = ffj_get(s, "rc");
+    char vbuf[64];
+    if (rc && rc->type == FFJ_OBJECT) {
+        const ffj_val *crf = ffj_get(rc, "crf");
+        const ffj_val *br = ffj_get(rc, "bitrate");
+        const ffj_val *qs = ffj_get(rc, "qscale");
+        if (crf) {
+            const char *value = option_value(crf, vbuf, sizeof(vbuf));
+            ret = value ? av_opt_set(ctx, "crf", value, AV_OPT_SEARCH_CHILDREN) : AVERROR(EINVAL);
+            if (ret < 0) {
+                snprintf(err, err_cap, "encoder option 'crf': %s", av_err2str(ret));
+                return ret;
+            }
+        }
+        if (br) {
+            ctx->bit_rate = parse_bitrate(option_value(br, vbuf, sizeof(vbuf)));
+            if (ctx->bit_rate < 0) {
+                snprintf(err, err_cap, "invalid encoder option 'bitrate'");
+                return AVERROR(EINVAL);
+            }
+        }
+        if (qs) {
+            if (qs->type != FFJ_NUMBER || !isfinite(qs->u.n) || qs->u.n < 0 ||
+                qs->u.n > (double)INT_MAX / FF_QP2LAMBDA) {
+                snprintf(err, err_cap, "invalid encoder option 'qscale'");
+                return AVERROR(EINVAL);
+            }
+            ctx->flags |= AV_CODEC_FLAG_QSCALE;
+            ctx->global_quality = (int)llround(qs->u.n * (double)FF_QP2LAMBDA);
+        }
+    }
+    return apply_json_options(ffj_get(s, "options"), "encoder", ctx, NULL, 1, err, err_cap);
+}
+
 static int open_encoder_for_stream(out_state_t *os, out_stream_t *ost,
                                    AVFilterContext *sink_ctx, const AVCodecContext *src_dec,
                                    const AVStream *src_st, char *err, size_t err_cap)
@@ -708,7 +771,7 @@ static int open_encoder_for_stream(out_state_t *os, out_stream_t *ost,
     if (os->skip_mux)
         return 0;
     const ffj_val *s = ost->ir_stream;
-    const char *cname = ffj_str(ffj_get(s, "codec"), ffj_str(ffj_get(os->ir_out, "codec_default"), NULL));
+    const char *cname = ost->codec_name;
     const AVCodec *enc = NULL;
     if (cname && cname[0]) {
         enc = avcodec_find_encoder_by_name(cname);
@@ -718,7 +781,7 @@ static int open_encoder_for_stream(out_state_t *os, out_stream_t *ost,
                                  : os->fmt->oformat->video_codec;
         enc = avcodec_find_encoder(cid);
     }
-    if (!enc) {
+    if (!enc || enc->type != ost->media) {
         snprintf(err, err_cap, "encoder '%s' not found", cname ? cname : "(default)");
         return AVERROR_ENCODER_NOT_FOUND;
     }
@@ -805,42 +868,7 @@ static int open_encoder_for_stream(out_state_t *os, out_stream_t *ost,
     if (os->fmt->oformat->flags & AVFMT_GLOBALHEADER)
         ctx->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
 
-    int ret = 0;
-    const ffj_val *rc = ffj_get(s, "rc");
-    char vbuf[64];
-    if (rc && rc->type == FFJ_OBJECT) {
-        const ffj_val *crf = ffj_get(rc, "crf");
-        const ffj_val *br = ffj_get(rc, "bitrate");
-        const ffj_val *qs = ffj_get(rc, "qscale");
-        if (crf) {
-            const char *value = option_value(crf, vbuf, sizeof(vbuf));
-            ret = value ? av_opt_set(ctx, "crf", value, AV_OPT_SEARCH_CHILDREN) : AVERROR(EINVAL);
-            if (ret < 0) {
-                snprintf(err, err_cap, "encoder option 'crf': %s", av_err2str(ret));
-                avcodec_free_context(&ctx);
-                return ret;
-            }
-        }
-        if (br) {
-            ctx->bit_rate = parse_bitrate(option_value(br, vbuf, sizeof(vbuf)));
-            if (ctx->bit_rate < 0) {
-                snprintf(err, err_cap, "invalid encoder option 'bitrate'");
-                avcodec_free_context(&ctx);
-                return AVERROR(EINVAL);
-            }
-        }
-        if (qs) {
-            if (qs->type != FFJ_NUMBER || !isfinite(qs->u.n) || qs->u.n < 0 ||
-                qs->u.n > (double)INT_MAX / FF_QP2LAMBDA) {
-                snprintf(err, err_cap, "invalid encoder option 'qscale'");
-                avcodec_free_context(&ctx);
-                return AVERROR(EINVAL);
-            }
-            ctx->flags |= AV_CODEC_FLAG_QSCALE;
-            ctx->global_quality = (int)llround(qs->u.n * (double)FF_QP2LAMBDA);
-        }
-    }
-    ret = apply_json_options(sopts, "encoder", ctx, NULL, 1, err, err_cap);
+    int ret = set_encoder_options(ctx, s, err, err_cap);
     if (ret < 0) {
         avcodec_free_context(&ctx);
         return ret;
@@ -919,6 +947,11 @@ static int open_bsfs(out_stream_t *ost, const AVCodecParameters *par, char *err,
             av_bsf_free(&ctx);
             return ret;
         }
+        if (!par) {
+            /* Static validation has no input stream to initialize against. */
+            av_bsf_free(&ctx);
+            continue;
+        }
         ret = avcodec_parameters_copy(ctx->par_in, par);
         if (ret >= 0)
             ret = av_bsf_init(ctx);
@@ -933,8 +966,70 @@ static int open_bsfs(out_stream_t *ost, const AVCodecParameters *par, char *err,
     return 0;
 }
 
+/* ffir_validate must work on offline plans. Check options on temporary
+ * contexts without opening inputs, codecs or destinations. A muxer or
+ * encoder inferred from live media is checked during execution instead. */
+ffir_status ffir_check_output_options(const ffj_val *o, char *err, size_t cap)
+{
+    if (!err)
+        cap = 0;
+    const ffj_val *opts = ffj_get(o, "options");
+    const char *mux = ffir_guess_muxer(o);
+    if (opts && mux) {
+        AVFormatContext *ctx = NULL;
+        int ret = avformat_alloc_output_context2(&ctx, NULL, mux, NULL);
+        if (ret < 0) {
+            snprintf(err, cap, "cannot allocate muxer '%s'", mux);
+            return FFIR_ERR_LIBAV;
+        }
+        ret = apply_json_options(opts, "muxer", ctx, NULL, 0, err, cap);
+        avformat_free_context(ctx);
+        if (ret < 0)
+            return FFIR_ERR_LIBAV;
+    }
+    const ffj_val *streams = ffj_get(o, "streams");
+    const char *def = ffj_str(ffj_get(o, "codec_default"), NULL);
+    if (def && strcmp(def, "copy") && !avcodec_find_encoder_by_name(def)) {
+        snprintf(err, cap, "unknown default encoder '%s'", def);
+        return FFIR_ERR_LIBAV;
+    }
+    if (!streams || streams->type != FFJ_ARRAY)
+        return FFIR_OK;
+    for (size_t i = 0; i < streams->u.arr.len; i++) {
+        const ffj_val *s = streams->u.arr.items[i];
+        const char *name = ffj_str(ffj_get(s, "codec"), def);
+        out_stream_t probe = {.ir_stream = s};
+        if (open_bsfs(&probe, NULL, err, cap) < 0)
+            return FFIR_ERR_LIBAV;
+        if (!name)
+            continue;
+        if (!strcmp(name, "copy")) {
+            const char *key = copy_encoder_option(s);
+            if (key) {
+                snprintf(err, cap, "encoder option '%s' cannot apply to stream copy", key);
+                return FFIR_ERR_UNSUPPORTED;
+            }
+            continue;
+        }
+        const AVCodec *enc = avcodec_find_encoder_by_name(name);
+        if (enc && (ffj_get(s, "options") || ffj_get(s, "rc"))) {
+            AVCodecContext *ctx = avcodec_alloc_context3(enc);
+            if (!ctx) {
+                snprintf(err, cap, "cannot allocate encoder '%s'", name);
+                return FFIR_ERR_LIBAV;
+            }
+            int ret = set_encoder_options(ctx, s, err, cap);
+            avcodec_free_context(&ctx);
+            if (ret < 0)
+                return FFIR_ERR_LIBAV;
+        }
+    }
+    return FFIR_OK;
+}
+
 static const AVCodec *find_output_codec_for_pad(const ffir_pipeline *p, const char *gid,
-                                                const char *pad, enum AVMediaType mt)
+                                                const char *pad, enum AVMediaType mt,
+                                                const ffj_val **settings)
 {
     const ffj_val *outs = ffj_get(p->root, "outputs");
     if (!outs || outs->type != FFJ_ARRAY)
@@ -955,8 +1050,8 @@ static const AVCodec *find_output_codec_for_pad(const ffir_pipeline *p, const ch
                 continue;
             if (pad && pad[0] && strcmp(sp, pad) != 0)
                 continue;
-            s = pad_settings(o, s, mt);
-            const char *cname = ffj_str(ffj_get(s, "codec"), ffj_str(ffj_get(o, "codec_default"), NULL));
+            const char *cname;
+            *settings = pad_settings(o, s, mt, &cname);
             if (cname && cname[0] && strcmp(cname, "copy") != 0)
                 return avcodec_find_encoder_by_name(cname);
             const char *mux = ffir_guess_muxer(o);
@@ -1073,7 +1168,8 @@ static int configure_filter_graph(const ffir_pipeline *p, const ffj_val *g_ir,
         }
         /* Constrain sink formats before avfilter_init_str so libavfilter auto-inserts swscale/swresample. */
         const char *gid = ffj_str(ffj_get(g_ir, "id"), "g0");
-        const AVCodec *tenc = find_output_codec_for_pad(p, gid, cur->name, mt);
+        const ffj_val *settings = NULL;
+        const AVCodec *tenc = find_output_codec_for_pad(p, gid, cur->name, mt, &settings);
         if (tenc) {
             const void *list = NULL;
             int n = 0;
@@ -1085,14 +1181,30 @@ static int configure_filter_graph(const ffir_pipeline *p, const ffj_val *g_ir,
                 if (ret == AVERROR_OPTION_NOT_FOUND)
                     ret = av_opt_set_bin(sink_ctx, "sample_fmts", list,
                                          n * sizeof(enum AVSampleFormat), AV_OPT_SEARCH_CHILDREN);
-            } else if (mt == AVMEDIA_TYPE_VIDEO &&
-                       avcodec_get_supported_config(NULL, tenc, AV_CODEC_CONFIG_PIX_FORMAT, 0, &list, &n) >= 0 &&
-                       list && n > 0) {
-                ret = av_opt_set_array(sink_ctx, "pixel_formats", AV_OPT_SEARCH_CHILDREN,
-                                       0, (unsigned)n, AV_OPT_TYPE_PIXEL_FMT, list);
-                if (ret == AVERROR_OPTION_NOT_FOUND)
-                    ret = av_opt_set_bin(sink_ctx, "pix_fmts", list,
-                                         n * sizeof(enum AVPixelFormat), AV_OPT_SEARCH_CHILDREN);
+            } else if (mt == AVMEDIA_TYPE_VIDEO) {
+                const ffj_val *pf = ffj_get(settings, "pix_fmt");
+                if (!pf)
+                    pf = ffj_get(ffj_get(settings, "options"), "pix_fmt");
+                enum AVPixelFormat requested;
+                if (pf) {
+                    requested = av_get_pix_fmt(ffj_str(pf, ""));
+                    if (requested == AV_PIX_FMT_NONE) {
+                        snprintf(err, err_cap, "invalid encoder option 'pix_fmt'");
+                        ret = AVERROR(EINVAL);
+                        goto fail;
+                    }
+                    n = 1;
+                    list = &requested;
+                } else {
+                    avcodec_get_supported_config(NULL, tenc, AV_CODEC_CONFIG_PIX_FORMAT, 0, &list, &n);
+                }
+                if (list && n > 0) {
+                    ret = av_opt_set_array(sink_ctx, "pixel_formats", AV_OPT_SEARCH_CHILDREN,
+                                           0, (unsigned)n, AV_OPT_TYPE_PIXEL_FMT, list);
+                    if (ret == AVERROR_OPTION_NOT_FOUND)
+                        ret = av_opt_set_bin(sink_ctx, "pix_fmts", list,
+                                             n * sizeof(enum AVPixelFormat), AV_OPT_SEARCH_CHILDREN);
+                }
             }
         }
         if (ret < 0) {
@@ -1325,6 +1437,11 @@ static ffir_receipt run_pipeline(const ffir_pipeline *p, const ffir_run_opts *op
         const char *url = ffj_str(ffj_get(inp, "url"), NULL);
         const char *fmt_name = ffj_str(ffj_get(inp, "format"), NULL);
         const AVInputFormat *ifmt = fmt_name ? av_find_input_format(fmt_name) : NULL;
+        if (fmt_name && !ifmt) {
+            snprintf(err, sizeof(err), "unknown input demuxer '%s'", fmt_name);
+            rec.status = FFIR_ERR_LIBAV;
+            goto cleanup;
+        }
         AVDictionary *dopts = NULL;
         const ffj_val *input_opts = ffj_get(inp, "options");
         ret = apply_json_options(input_opts, "demuxer", NULL, &dopts, 0, err, sizeof(err));
@@ -1495,6 +1612,7 @@ static ffir_receipt run_pipeline(const ffir_pipeline *p, const ffir_run_opts *op
                 const ffj_val *src = track ? track->source : ffj_get(s, "source");
                 const char *gid = src ? ffj_str(ffj_get(src, "graph"), NULL) : NULL;
                 const char *pad = src ? ffj_str(ffj_get(src, "pad"), NULL) : NULL;
+                const char *cname = ffj_str(ffj_get(s, "codec"), codec_default);
                 int g_idx = -1, go_idx = -1;
                 if (gid && pad) {
                     /* Conversion graphs appended during output setup have no IR entry. */
@@ -1516,9 +1634,13 @@ static ffir_receipt run_pipeline(const ffir_pipeline *p, const ffir_run_opts *op
                         rec.status = FFIR_ERR_SCHEMA;
                         goto cleanup;
                     }
-                    s = pad_settings(o, s, graphs[g_idx].outs[go_idx].media);
+                    s = pad_settings(o, s, graphs[g_idx].outs[go_idx].media, &cname);
+                    if (!s) {
+                        rec.status = FFIR_ERR_UNSUPPORTED;
+                        snprintf(err, sizeof(err), "ambiguous encoder settings on mapped pad '%s'", pad);
+                        goto cleanup;
+                    }
                 }
-                const char *cname = ffj_str(ffj_get(s, "codec"), codec_default);
                 int is_copy = cname && !strcmp(cname, "copy");
                 const char *key = is_copy && !skip_mux ? copy_encoder_option(s) : NULL;
                 if (key) {
@@ -1538,6 +1660,7 @@ static ffir_receipt run_pipeline(const ffir_pipeline *p, const ffir_run_opts *op
                 out_stream_t *ost = &os->streams[stream_idx];
                 ost->transform = transform;
                 ost->ir_stream = s;
+                ost->codec_name = cname;
                 ost->is_copy = is_copy;
                 ost->max_frames = (int64_t)ffj_num(ffj_get(s, "frames"), 0);
                 ost->has_out_seek = has_o_seek;

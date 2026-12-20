@@ -70,6 +70,18 @@ def copied(job):
     return stream
 
 
+def test_imported_format_flags_apply_to_the_muxer_on_copy(clip, tmp_path):
+    dst = tmp_path / "copy.mp4"
+    flags = ["-fflags", "+bitexact", "-movflags", "+faststart"]
+    job = ff.from_cli(["ffmpeg", "-i", str(clip), "-map", "0:v", "-c:v", "copy", *flags, str(dst)])
+    out = job.to_ir()["outputs"][0]
+    assert out["options"] == {"movflags": "+faststart", "fflags": "+bitexact"}
+    assert all(job.to_argv().count(flag) == 1 for flag in flags)
+    job.run(backend="libav", overwrite=False, raise_on_error=True)
+    data = dst.read_bytes()
+    assert 0 < data.index(b"moov") < data.index(b"mdat")
+
+
 def test_native_applies_format_and_codec_options(job):
     job["inputs"][0]["options"] = {"probesize": 32768, "ignore_editlist": False}
     out = job["outputs"][0]
@@ -164,3 +176,31 @@ def test_bitstream_filter_options(job, name, key, value, ok):
     if not ok:
         assert "bitstream filter" in err and key in err
     assert Path(job["outputs"][0]["url"]).exists() is ok
+
+
+@pytest.mark.parametrize("scope", ["muxer", "encoder", "bitstream filter", "demuxer"])
+def test_native_check_validates_known_options_without_opening_media(job, scope):
+    job["inputs"][0]["url"] = "offline.mp4"
+    output = job["outputs"][0]
+    key = "no_such_option"
+    if scope == "demuxer":
+        job["inputs"][0]["format"] = key
+    elif scope == "bitstream filter":
+        copied(job)["bitstream_filters"] = [{"filter": "h264_metadata", "options": {key: 1}}]
+    else:
+        owner = output if scope == "muxer" else output["streams"][0]
+        owner.setdefault("options", {})[key] = 1
+    for flags in ([], ["--no-libav"]):
+        check = subprocess.run(
+            [ensure_ffir(), "check", "-", *flags],
+            input=json.dumps(job),
+            text=True,
+            capture_output=True,
+            check=False,
+            timeout=10,
+        )
+        if flags:
+            assert check.returncode == 0, check.stderr
+        else:
+            assert check.returncode != 0 and scope in check.stderr and key in check.stderr
+    assert not Path(output["url"]).exists()

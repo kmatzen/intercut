@@ -924,6 +924,11 @@ ffir_status ffir_validate(const ffir_pipeline *p, int check_libav, char *err, si
             if (err && err_cap) snprintf(err, err_cap, "inputs[%zu] missing id or url", i);
             return FFIR_ERR_SCHEMA;
         }
+        const char *format = ffj_str(ffj_get(ins->u.arr.items[i], "format"), NULL);
+        if (check_libav && format && !av_find_input_format(format)) {
+            if (err && err_cap) snprintf(err, err_cap, "unknown input demuxer '%s'", format);
+            return FFIR_ERR_LIBAV;
+        }
         for (size_t j = 0; j < i; j++) {
             const char *prev = ffj_str(ffj_get(ins->u.arr.items[j], "id"), "");
             if (!strcmp(id, prev)) {
@@ -1022,6 +1027,17 @@ ffir_status ffir_validate(const ffir_pipeline *p, int check_libav, char *err, si
                     snprintf(err, err_cap, "no muxer named '%s' in this libavformat build", mux_name);
                 return FFIR_ERR_LIBAV;
             }
+        }
+        if (check_libav) {
+            ffir_map *maps = NULL;
+            size_t n_maps = 0;
+            ffir_status status = ffir_ordered_maps(p, o, &maps, &n_maps, err, err_cap);
+            free(maps);
+            if (status != FFIR_OK)
+                return status;
+            status = ffir_check_output_options(o, err, err_cap);
+            if (status != FFIR_OK)
+                return status;
         }
         const ffj_val *sts = ffj_get(o, "streams");
         if (!sts || sts->type != FFJ_ARRAY)

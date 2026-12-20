@@ -97,3 +97,75 @@ def test_concrete_graph_preserves_per_track_codecs(inputs, tmp_path):
     maps = ["-map", "0:a:1", "-map", "0:a:1"]
     ffmpeg("-i", inputs[1], *maps, "-c:a:0", "flac", "-c:a:1", "pcm_s16le", reference)
     assert signature(actual) == signature(reference)
+
+
+def test_unscoped_video_options_when_mapping_audio_first(inputs, tmp_path):
+    out = tmp_path / "audio-first.mkv"
+    args = [
+        "-map",
+        "0:a:1",
+        "-map",
+        "1:v",
+        "-c:a",
+        "copy",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-g",
+        "1",
+    ]
+    job = ff.from_cli(["ffmpeg", *inputs, *args, str(out)])
+    job.run(backend="libav", overwrite=False, raise_on_error=True)
+    streams = ff.probe_media(out)["streams"]
+    assert [s["codec_name"] for s in streams] == ["pcm_s16le", "h264"]
+
+
+def test_mapped_pad_negotiates_requested_format(inputs, tmp_path):
+    actual, reference = tmp_path / "444.mkv", tmp_path / "reference.mkv"
+    args = [
+        "-filter_complex",
+        "[0:v]hflip[flip]",
+        "-map",
+        "[flip]",
+        "-c:v",
+        "ffv1",
+        "-pix_fmt",
+        "yuv444p",
+    ]
+    ffmpeg(*inputs, *args, reference)
+    job = ff.from_cli(["ffmpeg", *inputs, *args, str(actual)])
+    job.run(backend="libav", overwrite=False, raise_on_error=True)
+    assert ff.probe_media(actual)["streams"][0]["pix_fmt"] == "yuv444p"
+    assert signature(actual) == signature(reference)
+
+
+def test_legacy_pad_options_are_not_discarded(inputs, tmp_path):
+    out = tmp_path / "invalid.mkv"
+    args = ["-filter_complex", "[0:v]hflip[flip]", "-map", "[flip]", "-c:v", "libx264"]
+    ir = ff.from_cli(["ffmpeg", *inputs, *args, str(out)]).to_ir()
+    ir["outputs"][0]["streams"][0]["options"] = {"preset": "invalid_preset"}
+    receipt = ff.from_ir(ir).run(backend="libav", check=False)
+    assert not receipt.ok and "preset" in receipt.report
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("args", ["-map 1:v -vf hflip", "-map 0 -map -0"])
+def test_unresolvable_maps_never_revert_to_the_first_input(inputs, args, tmp_path):
+    out = tmp_path / "unresolved.mkv"
+    job = ff.from_cli(["ffmpeg", *inputs, *args.split(), "-c:v", "ffv1", str(out)])
+    receipt = job.run(backend="libav", check=False)
+    assert not receipt.ok and "map" in receipt.report
+    assert not out.exists()
+
+
+def test_imported_ordinal_codecs_require_cli_instead_of_collapsing_tracks(inputs, tmp_path):
+    out = tmp_path / "two.mkv"
+    codecs = ["-c:a:0", "flac", "-c:a:1", "pcm_s16le"]
+    job = ff.from_cli(["ffmpeg", *inputs, "-map", "0:a", *codecs, str(out)])
+    assert job.to_argv()[-5:-1] == codecs
+    result = job.run(backend="libav", check=False)
+    assert not result.ok and "EscapeHatchUnsupported" in result.report
+    assert not out.exists()
+    job.run(backend="cli", raise_on_error=True)
+    assert [s["codec_name"] for s in ff.probe_media(out)["streams"]] == ["flac", "pcm_s16le"]

@@ -29,6 +29,7 @@ typedef struct {
 
 ffir_status ffir_ordered_maps(const ffir_pipeline *p, const ffj_val *output,
                               ffir_map **maps, size_t *count, char *err, size_t cap);
+ffir_status ffir_check_output_options(const ffj_val *output, char *err, size_t cap);
 const char *ffir_guess_muxer(const ffj_val *out_obj);
 int ffir_build_graph_spec(const ffir_pipeline *p, const ffj_val *graph_obj, char *buf, size_t cap,
                           char *err, size_t err_cap);
