@@ -86,6 +86,8 @@ jobs:
         run: |
           (cd dist && shasum -a 256 -c SHA256SUMS)
           brew tap kmatzen/intercut "$GITHUB_WORKSPACE"
+          # A local bottle path does not carry the explicit formula name used by brew install.
+          brew trust --formula kmatzen/intercut/intercut
           formula="$(brew --repo kmatzen/intercut)/Formula/intercut.rb"
           python3 .github/update_formula.py --local dist/intercut-*.tar.gz "$formula"
           export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_AUTOREMOVE=1
