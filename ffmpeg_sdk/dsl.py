@@ -36,34 +36,54 @@ import re
 from pathlib import Path
 from typing import Any
 
+from ffmpeg_sdk._diagnostics import diagnostic
 from ffmpeg_sdk._engine import bind_engine_paths, ensure_surface
 from ffmpeg_sdk.graph import Graph, InputHandle, Stream
 from ffmpeg_sdk.pipeline import Pipeline
 from ffmpeg_sdk.probe import MediaInfo, is_local_file_url, probe_info
 
 
-class DSLSyntaxError(ValueError):
+class _DSLError(ValueError):
+    """A located error shared by the CLI, Python and language server."""
+
+    code: str
+
+    def __init__(self, message: str, *, source: str, line: int, col: int, hint: str = ""):
+        self.source = source
+        self.line = line
+        self.col = col
+        self.hint = hint
+        self.location = f"{source}:{line}:{col}"
+        suffix = f". {hint}" if hint else ""
+        super().__init__(f"{self.location}: {message}{suffix}")
+
+    @property
+    def diagnostic(self) -> dict[str, Any]:
+        return diagnostic(
+            self.code,
+            "dsl",
+            self.location,
+            str(self),
+            self.hint or "See 'intercut reference' for .ff syntax.",
+        )
+
+
+class DSLSyntaxError(_DSLError):
     """Syntax error in a `.ff` script, pointing to `source:line:col`."""
 
-    def __init__(self, message: str, *, source: str, line: int, col: int):
-        self.source = source
-        self.line = line
-        self.col = col
-        super().__init__(f"{source}:{line}:{col}: {message}")
+    code = "dsl_syntax"
 
 
-class DSLEvalError(ValueError):
+class DSLEvalError(_DSLError):
     """Static type, build-surface, or evaluation error in a `.ff` script (`source:line:col`)."""
 
-    def __init__(self, message: str, *, source: str, line: int, col: int):
-        self.source = source
-        self.line = line
-        self.col = col
-        super().__init__(f"{source}:{line}:{col}: {message}")
+    code = "dsl_evaluation"
 
 
 class DSLTypeError(DSLEvalError):
     """Type mismatch or invalid build-surface filter/option/codec inside a `.ff` script."""
+
+    code = "dsl_type"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -489,7 +509,15 @@ def tokenize(text: str, *, source: str = "<string>") -> list[Token]:
             i += 1
             col += 1
             continue
-        raise DSLSyntaxError(f"unexpected character {ch!r}", source=source, line=line, col=col)
+        raise DSLSyntaxError(
+            f"unexpected character {ch!r}",
+            source=source,
+            line=line,
+            col=col,
+            hint="Use '|>' to pipe a stream into a filter, e.g. a.v |> hflip()."
+            if ch == "|"
+            else "",
+        )
 
     tokens.append(Token("EOF", "", line, col))
     return tokens
@@ -675,6 +703,9 @@ def _parse_time_literal(raw: str) -> Time:
     return Time(num * mult, raw)
 
 
+_INPUT_HINT = 'Use a = open("file.mp4") or the top-level declaration input a = "file.mp4".'
+
+
 class _Parser:
     def __init__(self, tokens: list[Token], *, source: str):
         self.tokens = tokens
@@ -713,7 +744,7 @@ class _Parser:
             return tok
         return None
 
-    def _expect_name(self, desc: str) -> Token:
+    def _expect_name(self, desc: str, *, hint: str = "") -> Token:
         tok = self.cur()
         if tok.kind == "IDENT" or tok.value in KEYWORDS:
             self.pos += 1
@@ -723,6 +754,7 @@ class _Parser:
             source=self.source,
             line=tok.line,
             col=tok.col,
+            hint=hint,
         )
 
     def parse_program(self) -> list[Stmt]:
@@ -751,7 +783,7 @@ class _Parser:
             return ParamStmt(tok.line, tok.col, name_tok.value, type_name, default)
         if tok.kind == "INPUT":
             self.pos += 1
-            name_tok = self._expect_name("input name")
+            name_tok = self._expect_name("input name", hint=_INPUT_HINT)
             self.expect("EQ", "'=' after input name")
             url_expr = self.parse_expr()
             opts: dict[str, Expr] = {}
@@ -1131,6 +1163,7 @@ class _Parser:
             source=self.source,
             line=tok.line,
             col=tok.col,
+            hint=_INPUT_HINT if tok.kind == "INPUT" and self.peek().kind == "LPAREN" else "",
         )
 
     def _parse_list(self) -> Expr:
@@ -1803,7 +1836,11 @@ class _Evaluator:
             if expr.name in COLOR_NAMES:
                 return expr.name
             raise DSLEvalError(
-                f"undefined name {expr.name!r}", source=source, line=expr.line, col=expr.col
+                f"undefined name {expr.name!r}",
+                source=source,
+                line=expr.line,
+                col=expr.col,
+                hint='Assign directly, e.g. a = open("file.mp4").' if expr.name == "let" else "",
             )
         if isinstance(expr, AttrExpr):
             obj = self.eval_expr(expr.obj, env, source)
@@ -1811,6 +1848,19 @@ class _Evaluator:
         if isinstance(expr, IndexExpr):
             obj = self.eval_expr(expr.obj, env, source)
             idx = self.eval_expr(expr.index, env, source)
+            if isinstance(obj, Stream):
+                example = idx if type(idx) is int and idx >= 0 else 0
+                raise DSLEvalError(
+                    "index error: a stream already selects one track",
+                    source=source,
+                    line=expr.line,
+                    col=expr.col,
+                    hint=(
+                        "Select a zero-based track on the original clip, "
+                        f'e.g. a.stream("{obj.media}", {example}). '
+                        "Use [start..end] for a time slice."
+                    ),
+                )
             try:
                 return obj[idx]
             except (IndexError, KeyError, TypeError) as exc:

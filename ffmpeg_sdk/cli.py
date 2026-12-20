@@ -1,6 +1,8 @@
 """Command-line interface for Intercut.
 
 Commands:
+    intercut catalog   [ID | --search TEXT] [--json]           Browse bundled .ff source
+    intercut reference [--json]                                 Show the .ff syntax reference
     intercut verify    FILE [--reference FILE]                 Check decoded output timing
     intercut check     <FILE.ff | --ir FILE | -- ffmpeg ...>   Validate in ~25 ms before encoding
     intercut compile   <FILE.ff | --ir FILE | -- ffmpeg ...>   Print the compiled ffmpeg command
@@ -24,7 +26,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from ffmpeg_sdk import __version__, verify_output
+from ffmpeg_sdk import __version__, _catalog, verify_output
 from ffmpeg_sdk.decompile import decompile_ir
 from ffmpeg_sdk.dsl import DSLEvalError, DSLSyntaxError, load_dsl
 from ffmpeg_sdk.pipeline import Pipeline, ValidationError, capabilities
@@ -62,10 +64,7 @@ def _load_pipeline(
     if not explicit_dash and len(tokens) == 1:
         p = Path(tokens[0])
         if p.suffix == ".ff":
-            try:
-                return load_dsl(p, params=params)
-            except (DSLSyntaxError, DSLEvalError) as exc:
-                raise SystemExit(str(exc)) from exc
+            return load_dsl(p, params=params)
         if p.suffix == ".json" and p.exists():
             return Pipeline.from_json(p)
 
@@ -290,6 +289,14 @@ def _emit_event(event: str, **fields: Any) -> None:
     print(json.dumps({"event": event, **fields}, allow_nan=False), flush=True)
 
 
+def _error_details(exc: BaseException) -> dict[str, Any]:
+    if isinstance(exc, ValidationError):
+        return {"diagnostics": exc.report.diagnostics}
+    if isinstance(exc, (DSLSyntaxError, DSLEvalError)):
+        return {"diagnostics": [exc.diagnostic]}
+    return {}
+
+
 def _stream_progress(progress: Any) -> None:
     _emit_event(
         "progress",
@@ -323,10 +330,9 @@ def _cmd_run_jsonl(args: argparse.Namespace) -> int:
         _emit_event("cancelled", ok=False)
         return 130
     except (Exception, SystemExit) as exc:  # noqa: BLE001 - terminal event for every failed job
-        # The DSL loader also reports invalid source and parameters via SystemExit.
+        # Argument errors can reach this point as SystemExit.
         stage = "validation" if isinstance(exc, ValidationError) else "run"
-        extra = {"diagnostics": exc.report.diagnostics} if isinstance(exc, ValidationError) else {}
-        _emit_event("error", ok=False, error=str(exc), stage=stage, **extra)
+        _emit_event("error", ok=False, error=str(exc), stage=stage, **_error_details(exc))
         return 2
     _emit_event("receipt", **_receipt_fields(receipt))
     return 0 if receipt.ok else 1
@@ -414,6 +420,54 @@ def _add_set_arg(p: argparse.ArgumentParser) -> None:
     )
 
 
+_DSL_REFERENCE = """# Intercut .ff uses one statement per line. Bind names with = and quote strings.
+src = open("input.mkv")
+picture = src.v |> vflip()
+picture -> "flipped.nut" { codec("ffv1", media: "video") }
+
+# src.v and src.a select the first video and audio. Track indices start at 0.
+# To include the second audio track, pair streams and add pcm() to the output.
+# mix = clip(video: picture, audio: src.stream("audio", 1))
+# mix -> "mix.nut" { codec("ffv1", media: "video"), pcm() }
+
+# Slice a clip or stream with src[0.25s..2s]. End excluded, each track resets to 0.
+# Pipe to FFmpeg filters with |> and use key: value for named arguments.
+# view = src.v |> crop(w: 64, h: 48, x: 0, y: 0) |> hflip()
+# Reuse names for branches and write a separate -> statement for each output.
+# Combine compatible streams with a ++ b, hstack([a, b]) or vstack([a, b]).
+# overlay(base, top, x: 8, y: 8, sync: "primary") follows base timestamps
+# and holds the latest top frame at or before each one.
+"""
+
+
+def _cmd_catalog(args: argparse.Namespace) -> int:
+    try:
+        result = _catalog.query(args.id, search=args.search, kind=args.kind)
+    except (OSError, ValueError) as exc:
+        if args.json:
+            print(json.dumps({"ok": False, "stage": "catalog", "error": str(exc)}))
+        else:
+            print(f"catalog: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(result, indent=2))
+    elif args.id is not None:
+        print(result["source"], end="")
+    else:
+        for entry in result["entries"]:
+            print(f"{entry['id']:<20} {entry['kind']:<10} {entry['title']}")
+            print(f"  {entry['summary']}")
+    return 0
+
+
+def _cmd_reference(args: argparse.Namespace) -> int:
+    if args.json:
+        print(json.dumps({"version": __version__, "reference": _DSL_REFERENCE}))
+    else:
+        print(_DSL_REFERENCE, end="")
+    return 0
+
+
 def _cmd_doctor(args: argparse.Namespace) -> int:
     tools = {
         name: shutil.which(command)
@@ -465,6 +519,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="subcommand", required=True)
+
+    catalog = sub.add_parser("catalog", help="Browse bundled .ff programs, templates and macros")
+    catalog.add_argument("id", nargs="?", metavar="ID", help="Print this entry's .ff source")
+    catalog.add_argument("--search", metavar="TEXT", help="Match all words in entry metadata")
+    catalog.add_argument("--kind", choices=_catalog.KINDS, help="List entries of this kind")
+    catalog.add_argument("--json", action="store_true", help="Emit metadata and any requested source")
+    catalog.set_defaults(func=_cmd_catalog)
+
+    reference = sub.add_parser("reference", help="Print a runnable .ff syntax reference")
+    reference.add_argument("--json", action="store_true", help="Emit SDK version and .ff source")
+    reference.set_defaults(func=_cmd_reference)
 
     doctor = sub.add_parser("doctor", help="Check local FFmpeg tools and development libraries")
     doctor.add_argument("--json", action="store_true", help="Emit a machine-readable inventory")
@@ -650,8 +715,14 @@ def main(argv: list[str] | None = None) -> int:
             "compile",
             "doctor",
         ):
+            if isinstance(exc, (DSLSyntaxError, DSLEvalError)):
+                raise SystemExit(str(exc)) from exc
             raise
-        print(json.dumps({"ok": False, "error": str(exc), "stage": args.subcommand}))
+        print(
+            json.dumps(
+                {"ok": False, "error": str(exc), "stage": args.subcommand, **_error_details(exc)}
+            )
+        )
         return 2
 
 

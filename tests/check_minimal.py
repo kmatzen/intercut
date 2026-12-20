@@ -1,7 +1,9 @@
 """Smoke test the installed wheel without extras or the source tree."""
 
 import importlib.util
+import json
 from importlib.metadata import distribution
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -22,6 +24,17 @@ assert importlib.util.find_spec("numpy") is None
 assert isinstance(device_types(), tuple)
 assert "cupy" not in sys.modules
 assert "ffmpeg_sdk._cuda" not in sys.modules
+
+
+# Exercise package data from the wheel, outside the source checkout.
+def cli(*args):
+    return subprocess.check_output([sys.executable, "-m", "intercut", *args], text=True)
+
+
+assert cli("reference") in (Path(intercut.__file__).parent / "SKILL.md").read_text()
+catalog = json.loads(cli("catalog", "--json"))
+assert {entry["kind"] for entry in catalog["entries"]} == {"program", "template", "macro"}
+assert "sync:" in cli("catalog", "primary")
 
 with tempfile.TemporaryDirectory() as tmp:
     source = Path(tmp) / "rgb.mkv"

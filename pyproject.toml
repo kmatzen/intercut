@@ -44,6 +44,11 @@ packages = ["intercut", "ffmpeg_sdk", "runtime", "tools"]
 
 [tool.hatch.build.targets.wheel.force-include]
 "skills/intercut/SKILL.md" = "intercut/SKILL.md"
+"examples/animated.ff" = "ffmpeg_sdk/catalog/animated.ff"
+"examples/helpers.ff" = "ffmpeg_sdk/catalog/helpers.ff"
+"examples/montage.ff" = "ffmpeg_sdk/catalog/montage.ff"
+"examples/palette_gif.ff" = "ffmpeg_sdk/catalog/palette_gif.ff"
+"examples/primary.ff" = "ffmpeg_sdk/catalog/primary.ff"
 "ir/ir.schema.json" = "ir/ir.schema.json"
 "ledger/ledger.json" = "ledger/ledger.json"
 "surface/manifest.json" = "surface/manifest.json"

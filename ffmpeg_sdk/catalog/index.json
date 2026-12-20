@@ -1,0 +1,83 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "id": "animated",
+      "kind": "template",
+      "title": "Animated inset",
+      "summary": "Slide a small video across a background and fade its opacity with keyframes.",
+      "tags": ["overlay", "animation", "keyframes", "picture-in-picture"],
+      "author": "Intercut contributors",
+      "license": "Apache-2.0",
+      "requirements": ["Two videos of at least three seconds each", "libx264 encoder"],
+      "file": "animated.ff",
+      "parameters": ["base", "inset", "out"],
+      "exports": []
+    },
+    {
+      "id": "contact-sheet",
+      "kind": "program",
+      "title": "Eight-frame contact sheet",
+      "summary": "Sample the first four seconds of input.mkv at 2 fps and write a 4 by 2 grid to contact-sheet.png.",
+      "tags": ["storyboard", "thumbnails", "tile", "png"],
+      "author": "Intercut contributors",
+      "license": "Apache-2.0",
+      "requirements": ["input.mkv with at least four seconds of video", "PNG encoder"],
+      "file": "contact-sheet.ff",
+      "parameters": [],
+      "exports": []
+    },
+    {
+      "id": "helpers",
+      "kind": "macro",
+      "title": "Picture-in-picture helpers",
+      "summary": "Import bordered_inset and pip to scale and frame an inset or composite it in the lower right.",
+      "tags": ["overlay", "picture-in-picture", "layout", "border"],
+      "author": "Intercut contributors",
+      "license": "Apache-2.0",
+      "requirements": ["Import the file from a .ff program and supply video streams"],
+      "file": "helpers.ff",
+      "parameters": [],
+      "exports": ["bordered_inset", "pip"]
+    },
+    {
+      "id": "montage",
+      "kind": "template",
+      "title": "Three-shot montage",
+      "summary": "Cut three highlights, dissolve and wipe between shots, and fade a continuous soundtrack.",
+      "tags": ["xfade", "transition", "music", "audio"],
+      "author": "Intercut contributors",
+      "license": "Apache-2.0",
+      "requirements": ["Three videos of at least three seconds each", "Five seconds of audio", "libx264 and AAC encoders"],
+      "file": "montage.ff",
+      "parameters": ["first", "second", "third", "music", "out"],
+      "exports": []
+    },
+    {
+      "id": "palette-gif",
+      "kind": "template",
+      "title": "Palette-optimized GIF",
+      "summary": "Scale and sample a clip, generate a palette and use it to encode an animated GIF in one render.",
+      "tags": ["gif", "palettegen", "paletteuse", "preview"],
+      "author": "Intercut contributors",
+      "license": "Apache-2.0",
+      "requirements": ["One video", "GIF encoder"],
+      "file": "palette_gif.ff",
+      "parameters": ["in", "out", "rate", "width"],
+      "exports": []
+    },
+    {
+      "id": "primary",
+      "kind": "template",
+      "title": "Mixed-rate overlay",
+      "summary": "Hold the latest inset frame while preserving the base video's presentation timestamps.",
+      "tags": ["overlay", "picture-in-picture", "timing", "sync", "pts"],
+      "author": "Intercut contributors",
+      "license": "Apache-2.0",
+      "requirements": ["A base video and smaller inset", "FFV1 encoder"],
+      "file": "primary.ff",
+      "parameters": ["base", "inset", "out"],
+      "exports": []
+    }
+  ]
+}

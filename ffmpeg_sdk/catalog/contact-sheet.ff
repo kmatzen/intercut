@@ -1,0 +1,7 @@
+# Sample two frames per second for the first four seconds of input.mkv.
+src = open("input.mkv")
+sheet = src.v[0s..4s]
+  |> fps(2fps)
+  |> scale(160, -2)
+  |> tile(layout: "4x2")
+sheet -> "contact-sheet.png" { png }

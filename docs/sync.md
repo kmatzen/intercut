@@ -84,6 +84,21 @@ the streams explicitly when their start times matter. Subsequent filters
 such as `fps`, encoder restrictions and coarse container time bases can
 change the saved timestamps. Test the actual output.
 
+## Preserve irregular timestamps through a filter
+
+For a newly built Python graph or `.ff` edit, the CLI backend uses
+`-enc_time_base:v filter` and `-fps_mode:v passthrough` on filtered video
+tracks. This keeps the filter's own presentation clock, including when
+a frame-rate estimate would round the final timestamp. Passthrough alone
+can still lose precision. An explicit `fps` filter selects a new clock.
+
+Direct maps, stream copies, audio and imported commands retain their
+existing behavior. An explicit output rate or clock takes precedence.
+The MPEG-1, MPEG-2 and MPEG-4 Part 2 encoders keep their default clock
+because they restrict supported time bases. Existing saved plans keep
+their original options. Recompile the source to get the new defaults.
+Check the final container's precision with `verify --reference`.
+
 ## Check a saved video
 
 `verify_output` returns a report with `.ok`, `.actual`, `.errors` and

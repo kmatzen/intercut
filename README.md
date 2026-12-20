@@ -75,6 +75,18 @@ Play `build/montage/montage.mp4` and open `build/use-cases/storyboard.png`.
 The gallery includes a [two-pass GIF](examples/README.md#choose-an-interface)
 implemented in Python, `.ff`, a shell script and C.
 
+### Start with a working edit
+
+In a source checkout, run `intercut reference` for a compact, runnable
+language guide. Search the [offline catalog](docs/catalog.md) for programs,
+templates and importable functions. Contributions are welcome.
+
+```sh
+intercut catalog --search overlay
+intercut catalog montage --json
+intercut catalog helpers
+```
+
 ## Choose a guide
 
 | Goal | Start here |
