@@ -9,9 +9,10 @@ import pytest
 import intercut as ff
 
 
+@pytest.mark.parametrize("backend", ["cli", "libav"])
 @pytest.mark.parametrize("rate", [24, 30])
 @pytest.mark.parametrize("interface", ["dsl", "graph"])
-def test_filter_preserves_irregular_timestamps(tmp_path, rate, interface):
+def test_filter_preserves_irregular_timestamps(tmp_path, rate, interface, backend):
     src, out = tmp_path / "irregular.nut", tmp_path / "result.nut"
     # Perturb interior PTS on a 120 Hz grid but leave the final PTS on
     # the source clock. At 24 fps FFmpeg guessed 40 Hz and lost 1/120 s.
@@ -46,11 +47,12 @@ def test_filter_preserves_irregular_timestamps(tmp_path, rate, interface):
         mirrored = g.input(src).video.filter("hflip")
         g.output(out, video=mirrored, video_codec="ffv1")
         pipe = g.to_pipeline()
-    subprocess.run(["ffmpeg", "-v", "error", *pipe.plan()[0]], check=True, timeout=15)
+    pipe.run(backend=backend, raise_on_error=True)
     ff.assert_output(out, frames=rate * 2, timestamps=True, reference=src)
 
 
-def test_trim_reset_matches_ffmpeg_with_irregular_pts_and_b_frames(tmp_path):
+@pytest.mark.parametrize("backend", ["cli", "libav"])
+def test_trim_reset_matches_ffmpeg_with_irregular_pts_and_b_frames(tmp_path, backend):
     src, ref, out = (tmp_path / name for name in ("source.mkv", "ffmpeg.mp4", "intercut.mp4"))
 
     def render(*args):
@@ -66,7 +68,7 @@ def test_trim_reset_matches_ffmpeg_with_irregular_pts_and_b_frames(tmp_path):
     g = ff.Graph()
     clip = g.input(src).video.trim(start=0.25, end=1.75)
     g.output(out, video=clip, video_codec="libx264", video_options={"x264-params": reorder})
-    render(*g.to_pipeline().plan()[0])
+    g.run(backend=backend, raise_on_error=True)
 
     def clock(path):
         fields = "stream=time_base:packet=pts,dts,duration,flags"

@@ -2,6 +2,7 @@
 #include "ffir_internal.h"
 
 #include <ctype.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -282,6 +283,7 @@ static char media_letter(const char *m)
     if (!strcmp(m, "audio")) return 'a';
     if (!strcmp(m, "subtitle")) return 's';
     if (!strcmp(m, "data")) return 'd';
+    if (!strcmp(m, "attachment")) return 't';
     return 'v';
 }
 
@@ -299,12 +301,143 @@ static void render_selector(const ffir_pipeline *p, const ffj_val *sel, char *bu
             snprintf(buf, cap, "%d:%c:%d", idx, m, (int)si->u.n);
         else
             snprintf(buf, cap, "%d:%c", idx, m);
-    } else if (!strcmp(kind, "index")) {
+    } else if (!strcmp(kind, "index") || !strcmp(kind, "stream_index")) {
         int si = (int)ffj_num(ffj_get(sel, "index"), 0);
         snprintf(buf, cap, "%d:%d", idx, si);
     } else {
         snprintf(buf, cap, "%d", idx);
     }
+}
+
+static int compare_maps(const void *left, const void *right)
+{
+    const ffir_map *a = left, *b = right;
+    if (a->order != b->order)
+        return a->order < b->order ? -1 : 1;
+    return (a->position > b->position) - (a->position < b->position);
+}
+
+static int is_per_stream(const ffir_pipeline *p, const char *gid)
+{
+    const ffj_val *graphs = ffj_get(p->root, "graphs");
+    for (size_t i = 0; i < ffir_graph_count(p); i++) {
+        const ffj_val *graph = graphs->u.arr.items[i];
+        if (!strcmp(gid, ffj_str(ffj_get(graph, "id"), "")))
+            return ffj_bool(ffj_get(ffj_get(graph, "spelling"), "per_stream"), 0);
+    }
+    return 0;
+}
+
+/* The CLI parser stores direct maps and mapped pads in different arrays.
+ * Selector-shaped stream entries carry encoder settings, not extra maps.
+ * Graph builders already supply one concrete stream per track, in order. */
+ffir_status ffir_ordered_maps(const ffir_pipeline *p, const ffj_val *output,
+                              ffir_map **maps, size_t *count, char *err, size_t cap)
+{
+    *maps = NULL;
+    *count = 0;
+    const ffj_val *direct = ffj_get(output, "mappings");
+    const ffj_val *streams = ffj_get(output, "streams");
+    size_t nd = direct && direct->type == FFJ_ARRAY ? direct->u.arr.len : 0;
+    size_t ns = streams && streams->type == FFJ_ARRAY ? streams->u.arr.len : 0;
+    if (ns && !strcmp(ffj_str(ffj_get(ffj_get(p->root, "generator"), "source"), ""), "Graph"))
+        return FFIR_OK;
+    int explicit = nd != 0;
+    for (size_t i = 0; !explicit && i < ns; i++) {
+        const ffj_val *s = streams->u.arr.items[i];
+        explicit = ffj_get(s, "map_index") && ffj_get(ffj_get(s, "source"), "pad");
+    }
+    if (!explicit)
+        return FFIR_OK;
+
+    ffir_map *result = calloc(nd + ns, sizeof(*result));
+    if (!result) {
+        if (err && cap) snprintf(err, cap, "cannot allocate stream maps");
+        return FFIR_ERR_LIBAV;
+    }
+    size_t n = 0;
+    const char *error = NULL;
+    ffir_status status = FFIR_ERR_SCHEMA;
+    for (size_t i = 0; i < nd + ns; i++) {
+        const ffj_val *entry = i < nd ? direct->u.arr.items[i] : streams->u.arr.items[i - nd];
+        const ffj_val *src = i < nd ? entry : ffj_get(entry, "source");
+        ffir_map *map = &result[n];
+        if (i >= nd) {
+            const char *gid = ffj_str(ffj_get(src, "graph"), NULL);
+            if (!gid)
+                continue;
+            if (is_per_stream(p, gid)) {
+                status = FFIR_ERR_UNSUPPORTED;
+                error = "explicit maps with -vf/-af require a labelled filter_complex graph";
+                break;
+            }
+            if (!ffj_str(ffj_get(src, "pad"), NULL)) {
+                error = "missing mapped graph pad";
+                break;
+            }
+            map->input = -1;
+            map->stream = entry;
+        } else {
+            const ffj_val *sel = ffj_get(src, "select");
+            const char *kind = ffj_str(ffj_get(sel, "kind"), "");
+            map->input = ffir_input_index(p, ffj_str(ffj_get(sel, "file"), NULL));
+            if (map->input < 0) {
+                error = "stream map references an unknown input";
+                break;
+            }
+            if (ffj_get(src, "sync") || ffj_get(sel, "sync")) {
+                status = FFIR_ERR_UNSUPPORTED;
+                error = "native stream maps do not support a separate sync operand";
+                break;
+            }
+            const ffj_val *idx = ffj_get(sel, "index");
+            double index = ffj_num(idx, -1);
+            if (idx && (!(index >= 0 && index <= INT_MAX) || index != (int)index)) {
+                error = "invalid stream map index";
+                break;
+            }
+            if (!strcmp(kind, "media")) {
+                const char *media = ffj_str(ffj_get(sel, "media"), "");
+                char type = media_letter(media);
+                if (type == 'v' && strcmp(media, "video")) {
+                    error = "unknown media type in stream map";
+                    break;
+                }
+                map->spec[0] = type;
+                if (idx)
+                    snprintf(map->spec + 1, sizeof(map->spec) - 1, ":%d", (int)index);
+            } else if (!strcmp(kind, "stream_index") || !strcmp(kind, "index")) {
+                if (!idx) {
+                    error = "missing absolute stream index";
+                    break;
+                }
+                snprintf(map->spec, sizeof(map->spec), "%d", (int)index);
+            } else if (strcmp(kind, "all")) {
+                status = FFIR_ERR_UNSUPPORTED;
+                error = "native stream maps require all, media or stream_index selectors";
+                break;
+            }
+        }
+        const ffj_val *pos = ffj_get(entry, "map_index");
+        double order = ffj_num(pos, -1);
+        if (pos && (!(order >= 0 && order <= INT_MAX) || order != (int)order)) {
+            error = "invalid map_index";
+            break;
+        }
+        map->order = pos ? (size_t)order : SIZE_MAX;
+        map->position = i;
+        map->source = src;
+        n++;
+    }
+    if (error) {
+        if (err && cap) snprintf(err, cap, "%s", error);
+        free(result);
+        return status;
+    }
+    qsort(result, n, sizeof(*result), compare_maps);
+    *maps = result;
+    *count = n;
+    return FFIR_OK;
 }
 
 static int append_filter_node(sbuf_t *sb, const ffj_val *node)
@@ -791,6 +924,11 @@ ffir_status ffir_validate(const ffir_pipeline *p, int check_libav, char *err, si
             if (err && err_cap) snprintf(err, err_cap, "inputs[%zu] missing id or url", i);
             return FFIR_ERR_SCHEMA;
         }
+        const char *format = ffj_str(ffj_get(ins->u.arr.items[i], "format"), NULL);
+        if (check_libav && format && !av_find_input_format(format)) {
+            if (err && err_cap) snprintf(err, err_cap, "unknown input demuxer '%s'", format);
+            return FFIR_ERR_LIBAV;
+        }
         for (size_t j = 0; j < i; j++) {
             const char *prev = ffj_str(ffj_get(ins->u.arr.items[j], "id"), "");
             if (!strcmp(id, prev)) {
@@ -889,6 +1027,17 @@ ffir_status ffir_validate(const ffir_pipeline *p, int check_libav, char *err, si
                     snprintf(err, err_cap, "no muxer named '%s' in this libavformat build", mux_name);
                 return FFIR_ERR_LIBAV;
             }
+        }
+        if (check_libav) {
+            ffir_map *maps = NULL;
+            size_t n_maps = 0;
+            ffir_status status = ffir_ordered_maps(p, o, &maps, &n_maps, err, err_cap);
+            free(maps);
+            if (status != FFIR_OK)
+                return status;
+            status = ffir_check_output_options(o, err, err_cap);
+            if (status != FFIR_OK)
+                return status;
         }
         const ffj_val *sts = ffj_get(o, "streams");
         if (!sts || sts->type != FFJ_ARRAY)
@@ -1089,23 +1238,34 @@ ffir_status ffir_to_argv(const ffir_pipeline *p, ffir_argv *out, char *err, size
     if (outs && outs->type == FFJ_ARRAY) {
         for (size_t i = 0; i < outs->u.arr.len; i++) {
             const ffj_val *o = outs->u.arr.items[i];
-            const ffj_val *maps = ffj_get(o, "mappings");
             const ffj_val *sts = ffj_get(o, "streams");
 
             /* Graph streams are concrete output maps, in order, including
              * interleaved graph pads and direct input selectors. */
             int concrete = sts && sts->type == FFJ_ARRAY &&
                 !strcmp(ffj_str(ffj_get(ffj_get(p->root, "generator"), "source"), ""), "Graph");
-            if (!concrete && maps && maps->type == FFJ_ARRAY) {
-                for (size_t m = 0; m < maps->u.arr.len; m++) {
-                    char sel[64];
-                    render_selector(p, ffj_get(maps->u.arr.items[m], "select"), sel, sizeof(sel));
-                    argv_push(out, &cap, "-map");
-                    argv_push(out, &cap, sel);
-                }
+            ffir_map *maps = NULL;
+            size_t n_maps = 0;
+            ffir_status status = ffir_ordered_maps(p, o, &maps, &n_maps, err, err_cap);
+            if (status != FFIR_OK) {
+                ffir_argv_free(out);
+                return status;
             }
+            for (size_t m = 0; m < n_maps; m++) {
+                const ffir_map *map = &maps[m];
+                if (map->input < 0) {
+                    snprintf(tmp, sizeof(tmp), "[%s]", ffj_str(ffj_get(map->source, "pad"), ""));
+                } else {
+                    snprintf(tmp, sizeof(tmp), "%s%d%s%s",
+                             ffj_bool(ffj_get(map->source, "negate"), 0) ? "-" : "",
+                             map->input, map->spec[0] ? ":" : "", map->spec);
+                }
+                argv_push(out, &cap, "-map");
+                argv_push(out, &cap, tmp);
+            }
+            free(maps);
             unsigned counts[256] = {0}, ordinals[256] = {0};
-            if (sts && sts->type == FFJ_ARRAY) {
+            if (!n_maps && sts && sts->type == FFJ_ARRAY) {
                 for (size_t si = 0; si < sts->u.arr.len; si++) {
                     const ffj_val *stream = sts->u.arr.items[si];
                     const ffj_val *src = ffj_get(stream, "source");
@@ -1174,6 +1334,15 @@ ffir_status ffir_to_argv(const ffir_pipeline *p, ffir_argv *out, char *err, size
                         snprintf(tmp, sizeof(tmp), "-pix_fmt%s", sfx);
                         argv_push(out, &cap, tmp);
                         argv_push(out, &cap, pf);
+                    }
+                    const char *timing[] = {"enc_time_base", "fps_mode"};
+                    for (size_t k = 0; k < sizeof(timing) / sizeof(*timing); k++) {
+                        const char *value = ffj_str(ffj_get(s, timing[k]), NULL);
+                        if (value) {
+                            snprintf(tmp, sizeof(tmp), "-%s%s", timing[k], sfx);
+                            argv_push(out, &cap, tmp);
+                            argv_push(out, &cap, value);
+                        }
                     }
                     const ffj_val *rc = ffj_get(s, "rc");
                     if (rc && rc->type == FFJ_OBJECT) {

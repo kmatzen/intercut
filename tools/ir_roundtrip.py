@@ -894,6 +894,17 @@ def parse(argv: list[str]) -> tuple[dict, list[str]]:
 
         base, spec = split_spec(tok)
         media = media_of(spec)
+        # A bare encoder flag can precede the first -map. Keep it with its
+        # media even when the first row is a different track or a graph pad.
+        if seen_input and spec is None:
+            if base in {"-ar", "-ac", "-sample_fmt", "-channel_layout", "-ch_layout"}:
+                media = "audio"
+            elif base in {
+                "-pix_fmt", "-g", "-gop", "-keyint_min", "-crf", "-preset", "-tune",
+                "-x264-params", "-x265-params", "-svtav1-params", "-sc_threshold", "-fps_mode",
+                "-r", "-fpsmax", "-enc_time_base", "-aspect", "-cq", "-row-mt", "-deadline", "-cpu-used",
+            }:
+                media = "video"
 
         if tok == "-i":
             url = val()
@@ -927,7 +938,11 @@ def parse(argv: list[str]) -> tuple[dict, list[str]]:
                 map_at.append(("mapping", len(pout["mappings"]) - 1))
         elif base in ("-c", "-codec") and seen_input:
             v = val()
-            if media:
+            if (spec and (spec.isdigit() or ":" in spec)) or pout.get("raw"):
+                # Keep ordinal overrides and any later codec flags in order.
+                # Folding them into a media-wide setting can change every track.
+                pout.setdefault("raw", []).extend([tok, v])
+            elif media:
                 stream_for(media)["codec"] = v
             elif spec is None:
                 pout["codec_default"] = v
@@ -943,6 +958,10 @@ def parse(argv: list[str]) -> tuple[dict, list[str]]:
             m = {"-acodec": "audio", "-vcodec": "video", "-scodec": "subtitle", "-dcodec": "data"}[
                 base
             ]
+            if pout.get("raw"):
+                pout["raw"].extend([tok, val()])
+                i += 1
+                continue
             st = stream_for(m)
             st["codec"] = val()
             # The alias is the person's spelling, and `-vcodec` must come back as
@@ -1031,7 +1050,9 @@ def parse(argv: list[str]) -> tuple[dict, list[str]]:
                 )
         elif seen_input and i + 1 < len(argv) and (
             base == "-pix_fmt"
-            or (base == "-enc_time_base" and argv[i + 1] in ("filter", "demux"))
+            or (base == "-enc_time_base" and (
+                argv[i + 1] in ("filter", "demux") or re.fullmatch(r"\d+:\d+", argv[i + 1])
+            ))
             or (base == "-fps_mode" and argv[i + 1] == "passthrough")
         ):
             # CLI stream properties are not encoder-private AVOptions.
@@ -1081,12 +1102,23 @@ def parse(argv: list[str]) -> tuple[dict, list[str]]:
         ):
             v = val()
             key = base.lstrip("-")
-            if seen_input:
-                owner = stream_for(media)
-            else:
+            if not seen_input:
                 owner = pin
+            elif base in ("-movflags", "-fflags"):
+                # Format flags apply to the muxer, including for stream copy.
+                owner = pout
+            else:
+                owner = stream_for(media)
             opts = owner.setdefault("options", {})
-            opts[key] = int(v) if v.lstrip("-").isdigit() else v
+            # -ac is a CLI channel count. libavcodec accepts the corresponding
+            # default channel layout (1c = mono, 2c = stereo). Keep the original
+            # flag and value in written for exact CLI emission.
+            if seen_input and media == "audio" and base == "-ac" and v.isdigit():
+                opts["ch_layout"] = f"{int(v)}c"
+            else:
+                if seen_input and media == "audio" and base == "-channel_layout":
+                    key = "ch_layout"
+                opts[key] = int(v) if v.lstrip("-").isdigit() else v
             record_written(owner, tok, v)
         elif tok == "-shortest":
             pout.setdefault("shortest", {})["enabled"] = True
