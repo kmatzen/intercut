@@ -62,6 +62,20 @@ jobs:
           gh release download "$TAG" --dir release --pattern SHA256SUMS --pattern WASM-SHA256SUMS \
             --pattern "intercut-$version-py3-none-any.whl" --pattern "intercut-$version.tar.gz" \
             --pattern "kmatzen-intercut-$version.tgz" --pattern "intercut-wasm-source-$version.tar.gz"
+          gh release view "$TAG" --json assets --jq '.assets[].name' > assets.txt
+          if grep -Fxq NATIVE-SHA256SUMS assets.txt; then
+            gh release download "$TAG" --dir release/native --pattern NATIVE-SHA256SUMS \
+              --pattern "intercut-$version-py3-none-linux_*.whl" \
+              --pattern "intercut-$version-py3-none-macosx_*.whl" \
+              --pattern "intercut-$version.*.bottle.tar.gz"
+            (
+              cd release/native
+              sha256sum --check --strict NATIVE-SHA256SUMS
+              for file in ./*.whl ./*.bottle.tar.gz; do
+                sha256sum "$file" | grep -Fx -f - NATIVE-SHA256SUMS
+              done
+            )
+          fi
           cd release
           sha256sum --check --strict SHA256SUMS WASM-SHA256SUMS
           mkdir python js
@@ -91,7 +105,9 @@ jobs:
       - name: Preview the tap update
         if: github.event_name == 'pull_request' || inputs.registry == 'check'
         run: |
-          python3 .github/update_formula.py release/python/*.tar.gz
+          args=()
+          if [[ -d release/native ]]; then args=(--bottle release/native/*.bottle.tar.gz); fi
+          python3 .github/update_formula.py release/python/*.tar.gz "${args[@]}"
           git diff -- Formula/intercut.rb
       - name: Install the matching public Python package in an empty environment
         if: steps.pypi.outputs.published == 'true'
@@ -131,6 +147,7 @@ jobs:
           path: |
             release/python/
             release/js/
+            release/native/*.bottle.tar.gz
           retention-days: 1
 
   pypi:
@@ -222,7 +239,9 @@ jobs:
           TAG: ${{ inputs.tag }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          python3 .github/update_formula.py python/*.tar.gz
+          args=()
+          if [[ -d native ]]; then args=(--bottle native/*.bottle.tar.gz); fi
+          python3 .github/update_formula.py python/*.tar.gz "${args[@]}"
           if git diff --quiet -- Formula/intercut.rb; then
             echo "The tap already matches $TAG"
             exit 0

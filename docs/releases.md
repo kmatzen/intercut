@@ -75,6 +75,60 @@ python -m pip install https://github.com/kmatzen/intercut/releases/download/v0.5
 npm install https://github.com/kmatzen/intercut/releases/download/v0.5.1/kmatzen-intercut-0.5.1.tgz
 ```
 
+## Prebuilt native helpers
+
+Use these instructions for releases that include `NATIVE-SHA256SUMS`.
+Version 0.5.1 and earlier only ship the universal Python wheel.
+
+| Package | What you need at runtime |
+| --- | --- |
+| Homebrew bottle | A matching macOS and CPU. Homebrew installs the FFmpeg dependency. |
+| macOS platform wheel | The matching macOS and architecture, Homebrew prefix and compatible Homebrew FFmpeg libraries. |
+| Linux x86-64 platform wheel | Debian 13 with the distribution's FFmpeg 7 shared libraries, `ffmpeg` and `ffprobe`. |
+| Universal PyPI wheel or source install | FFmpeg, matching development headers, pkg-config and a compiler. |
+
+Download the wheel for your platform and the native checksum file from
+the same GitHub Release. Verify the SHA-256 entry for that file before
+installing it with `python -m pip install ./<downloaded-wheel>.whl` in
+a fresh virtual environment. Run `intercut doctor --json`. Look for
+`"native": "prebuilt"` and `"ok": true`. Missing `cc` or `pkg-config`
+is expected on runtime-only systems.
+
+The packages contain Intercut's probe, pipeline worker and frame library.
+They dynamically link against FFmpeg. A standalone static executable
+cannot supply these libraries. If the loader reports a missing library
+or the probe and CLI disagree, install the matching runtime or build from
+source. Wheel tags identify OS and CPU but cannot express a libav ABI,
+so these wheels are opt-in GitHub assets. The Linux build uses the
+`linux_x86_64` tag and makes no manylinux portability claim.
+
+First use enumerates the installed FFmpeg options and caches them under
+`${XDG_CACHE_HOME:-~/.cache}/intercut` using the helper metadata, probe
+versions and FFmpeg build information. The installed files can be read-only.
+After upgrading FFmpeg, restart long-running processes and rerun `doctor`.
+
+### Build a platform wheel
+
+Use a source checkout with the normal development prerequisites.
+The opt-in build uses the active compiler and pkg-config. A plain build
+continues to produce the universal wheel.
+
+```sh
+INTERCUT_BUILD_NATIVE=1 python -m pip wheel --no-deps --no-cache-dir -w native .
+python -m venv /tmp/intercut-client
+/tmp/intercut-client/bin/pip install native/*.whl
+/tmp/intercut-client/bin/python -I .github/check_native.py
+```
+
+CI builds from the release sdist. It tests the Linux wheel without
+FFmpeg headers, pkg-config or a compiler, reinstalls the macOS bottle
+and checks both macOS artifacts. Each test compiles five jobs concurrently,
+renders through the CLI and native backends, checks timestamps, reads all
+frames and compares the decoded pictures. The release workflow publishes
+the platform wheels and bottle with their own checksum manifest.
+The registry workflow keeps the PyPI upload limited to the universal
+wheel and source distribution.
+
 ## Build and verify
 
 Update the version in pyproject.toml, the Python and IR generator versions,
@@ -87,7 +141,7 @@ python -m pytest -q tests/test_sdk.py tests/test_interfaces.py
 ```
 
 Tag the tested main commit with the matching stable version. The tag workflow
-checks both checksum manifests and publishes the artifacts to GitHub Releases.
+checks the checksum manifests and publishes the artifacts to GitHub Releases.
 Keep the matching WebAssembly source, licenses and relinking instructions
 available for the life of the npm package.
 
@@ -95,7 +149,7 @@ available for the life of the npm package.
 
 Run [Publish Intercut packages](https://github.com/kmatzen/intercut/actions/workflows/publish.yml)
 on `main` after the stable GitHub Release is available. The default
-`check` mode downloads the release files, verifies both checksum manifests,
+`check` mode downloads the release files, verifies the checksum manifests,
 runs Twine and an offline npm dry run, checks public registry digests
 and previews the Homebrew diff. It never publishes.
 
@@ -138,13 +192,18 @@ If repository settings prevent automatic PR creation, use the pushed
 
 ```sh
 tag=v0.5.1
-gh release download "$tag" --dir dist --pattern SHA256SUMS --pattern "intercut-${tag#v}*"
+gh release download "$tag" --dir dist --pattern SHA256SUMS --pattern "intercut-${tag#v}.tar.gz" --pattern "intercut-${tag#v}-py3-none-any.whl"
 (cd dist && shasum -a 256 -c SHA256SUMS)
 python3 .github/update_formula.py "dist/intercut-${tag#v}.tar.gz"
 git diff -- Formula/intercut.rb
 ```
 
-Review the Python resources against any changed package requirements.
+For a release with a bottle, download the native assets into a separate
+directory, check `NATIVE-SHA256SUMS` there and pass
+`--bottle native/*.bottle.tar.gz` to the formula updater as well. The
+workflow does this automatically. The formula then pins the bottle URL
+and checksum and needs pkgconf only for builds. Review the Python
+resources against any changed package requirements.
 The [Homebrew workflow](../.github/workflows/homebrew.yml) installs both
 the released formula and `--HEAD` from upstream main and runs a native
 FFV1 render. For a bot-created PR, approve any pending checks or run

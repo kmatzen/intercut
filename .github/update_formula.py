@@ -14,6 +14,7 @@ def main():
     parser.add_argument("sdist", type=Path)
     parser.add_argument("formula", type=Path, nargs="?", default=Path("Formula/intercut.rb"))
     parser.add_argument("--local", action="store_true", help="Use a file URL in a disposable tap")
+    parser.add_argument("--bottle", type=Path, help="Verified Homebrew release bottle")
     args = parser.parse_args()
 
     asset = re.fullmatch(rf"intercut-({VERSION})\.tar\.gz", args.sdist.name)
@@ -42,10 +43,31 @@ def main():
         url = f"{RELEASES}/v{version}/{args.sdist.name}"
 
     updated = f'  url "{url}"\n  sha256 "{digest}"'
-    if updated != stanza[0]:
-        args.formula.write_text(
-            source[: stanza.start()] + updated + source[stanza.end() :], encoding="utf-8"
+    result = source[: stanza.start()] + updated + source[stanza.end() :]
+    # Never keep a bottle for an older release or use one during a local source build.
+    if args.local or args.bottle or updated != stanza[0]:
+        result = re.sub(r"^  bottle do\n(?:    [^\n]*\n)+  end\n\n", "", result, flags=re.MULTILINE)
+    if args.bottle:
+        name = re.fullmatch(
+            rf"intercut-{re.escape(version)}\.([a-z][a-z0-9_]*)\.bottle\.tar\.gz",
+            args.bottle.name,
         )
+        if args.local or not name or not args.bottle.is_file():
+            parser.error("expected a matching release bottle and a public source URL")
+        checksum = hashlib.sha256(args.bottle.read_bytes()).hexdigest()
+        block = (
+            '  bottle do\n'
+            f'    root_url "{RELEASES}/v{version}"\n'
+            f'    sha256 {name[1]}: "{checksum}"\n'
+            '  end\n\n'
+        )
+        if result.count('  depends_on "ffmpeg"') != 1:
+            parser.error("missing formula dependency block")
+        result = result.replace('  depends_on "ffmpeg"', block + '  depends_on "ffmpeg"')
+    if args.local or args.bottle:
+        result = result.replace('  depends_on "pkgconf"\n', '  depends_on "pkgconf" => :build\n')
+    if result != source:
+        args.formula.write_text(result, encoding="utf-8")
 
 
 if __name__ == "__main__":

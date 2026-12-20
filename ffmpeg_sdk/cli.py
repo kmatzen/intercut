@@ -26,7 +26,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from ffmpeg_sdk import __version__, _catalog, verify_output
+from ffmpeg_sdk import __version__, _catalog, _native, verify_output
 from ffmpeg_sdk.decompile import decompile_ir
 from ffmpeg_sdk.dsl import DSLEvalError, DSLSyntaxError, load_dsl
 from ffmpeg_sdk.pipeline import Pipeline, ValidationError, capabilities
@@ -488,35 +488,58 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             "pkg-config": "pkg-config",
         }.items()
     }
-    libraries = {}
-    for lib in (
-        "libavformat",
-        "libavcodec",
-        "libavutil",
-        "libavfilter",
-        "libavdevice",
-        "libswscale",
-        "libswresample",
-    ):
-        version = None
-        if tools["pkg-config"]:
-            result = subprocess.run(
-                [tools["pkg-config"], "--modversion", lib],
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=10,
-            )
-            if result.returncode == 0:
-                version = result.stdout.strip()
-        libraries[lib] = version
-    ok = all(tools.values()) and all(libraries.values())
+    error = None
+    if _native.BUNDLED:
+        try:
+            libraries = _native.diagnose()
+        except RuntimeError as exc:
+            error = str(exc)
+            libraries = {}
+        ok = error is None
+    else:
+        libraries = {}
+        for lib in (
+            "libavformat",
+            "libavcodec",
+            "libavutil",
+            "libavfilter",
+            "libavdevice",
+            "libswscale",
+            "libswresample",
+        ):
+            version = None
+            if tools["pkg-config"]:
+                result = subprocess.run(
+                    [tools["pkg-config"], "--modversion", lib],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=10,
+                )
+                if result.returncode == 0:
+                    version = result.stdout.strip()
+            libraries[lib] = version
+        ok = all(tools.values()) and all(libraries.values())
     if args.json:
         print(
-            json.dumps({"ok": ok, "version": __version__, "tools": tools, "libraries": libraries})
+            json.dumps(
+                {
+                    "ok": ok,
+                    "version": __version__,
+                    "tools": tools,
+                    "libraries": libraries,
+                    "native": "prebuilt" if _native.BUNDLED else "source",
+                    "error": error,
+                }
+            )
         )
     else:
         print(f"Intercut {__version__}")
+        if error:
+            print(error)
+        if _native.BUNDLED:
+            print("Using prebuilt helpers")
+            tools = {k: tools[k] for k in ("ffmpeg", "ffprobe")}
         for name, value in {**tools, **libraries}.items():
             print(f"{name:16} {value or 'missing'}")
     return 0 if ok else 1
@@ -541,7 +564,7 @@ def build_parser() -> argparse.ArgumentParser:
     reference.add_argument("--json", action="store_true", help="Emit SDK version and .ff source")
     reference.set_defaults(func=_cmd_reference)
 
-    doctor = sub.add_parser("doctor", help="Check local FFmpeg tools and development libraries")
+    doctor = sub.add_parser("doctor", help="Check local FFmpeg tools and native dependencies")
     doctor.add_argument("--json", action="store_true", help="Emit a machine-readable inventory")
     doctor.set_defaults(func=_cmd_doctor)
 

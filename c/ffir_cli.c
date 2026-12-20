@@ -2,6 +2,7 @@
 
 #include <errno.h>
 #include <unistd.h>
+#include <libavutil/avutil.h>
 #include <libavutil/error.h>
 #include <libavutil/intreadwrite.h>
 
@@ -113,6 +114,10 @@ static void print_json_escaped(const char *s)
 int main(int argc, char **argv)
 {
     av_log_set_level(AV_LOG_ERROR);
+    if (argc == 2 && !strcmp(argv[1], "--version")) {
+        puts(av_version_info());
+        return 0;
+    }
     if (argc < 3) {
         usage();
         return 2;

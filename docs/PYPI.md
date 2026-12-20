@@ -26,9 +26,12 @@ is by Tom Bridgman at NASA’s Scientific Visualization Studio.
 
 ## Install
 
-Use Python 3.10 or newer and FFmpeg 7 or newer. Intercut needs `ffmpeg`
-and `ffprobe` on your path, matching FFmpeg development libraries, a C11
-compiler and pkg-config. It builds a small local probe on first use.
+Use Python 3.10 or newer and FFmpeg 7 or newer. The universal PyPI wheel
+builds its native helpers on first use. Install `ffmpeg` and `ffprobe` on
+your path, matching FFmpeg development libraries, a C11 compiler and
+pkg-config. For installations without a compiler, check the
+[platform wheel guide](https://github.com/kmatzen/intercut/blob/main/docs/releases.md#prebuilt-native-helpers)
+for supported runtimes.
 
 - On macOS, install the Xcode command line tools and run `brew install ffmpeg pkgconf`.
 - On Debian 13, run `sudo apt install python3-venv build-essential pkg-config ffmpeg libavdevice-dev`.

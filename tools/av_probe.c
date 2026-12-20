@@ -670,6 +670,8 @@ int main(int argc, char **argv)
            av_version_info(), avutil_version(), avcodec_version(),
            avformat_version(), avfilter_version(), avdevice_version(),
            swscale_version());
+    if (argc == 2 && !strcmp(argv[1], "--version"))
+        return 0;
     dump_codecs();
     dump_filters();
 #if LIBAVDEVICE_VERSION_MAJOR < 62
