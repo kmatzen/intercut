@@ -5,17 +5,13 @@ write a graph as a short `.ff` program or put it together with Python
 objects. Either way, you get a `Pipeline` that you can check against your
 installed FFmpeg before you run it.
 
-For example, FFmpeg can scale a camera feed and overlay it on a screen
-recording in one pass. If the two videos have different frame rates, it
-can be hard to follow the timing through a long `-filter_complex` string.
-In the example below, you choose which timestamps to keep where you
-connect the two streams.
+FFmpeg can route several streams through a graph of filters in a single
+pass. As the graph grows, it's easy to lose track of the connections in a
+`-filter_complex` string. Intercut lets you name the streams as you go
+and pass them between functions.
 
-You can also read frames directly. The [storyboard](https://github.com/kmatzen/intercut/blob/main/examples/use_cases.py)
-below uses `VideoReader` and NumPy to sample eight frames from a
-[NASA montage](https://github.com/kmatzen/intercut/blob/main/docs/space.md).
-
-![Eight frames from a NASA montage showing the Sun, TESS and Earth in presentation order](https://raw.githubusercontent.com/kmatzen/intercut/main/docs/images/storyboard.png)
+For work that needs the pixels, you can read frames asynchronously and
+use them with NumPy, CuPy or PyTorch.
 
 ## Install
 
@@ -101,6 +97,12 @@ The grader checked the decoded frames, timestamps and audio on two sets
 of clips.
 
 ## Asynchronous decoding
+
+The [storyboard](https://github.com/kmatzen/intercut/blob/main/examples/use_cases.py)
+below uses `VideoReader` and NumPy to sample eight frames from a
+[NASA montage](https://github.com/kmatzen/intercut/blob/main/docs/space.md).
+
+![Eight frames from a NASA montage showing the Sun, TESS and Earth in presentation order](https://raw.githubusercontent.com/kmatzen/intercut/main/docs/images/storyboard.png)
 
 `AsyncVideoReader` decodes frames on a separate thread. While your code
 works on one frame, the reader can prepare the next. This example limits

@@ -1,22 +1,15 @@
 # Intercut for JavaScript and TypeScript
 
 `@kmatzen/intercut` reads and writes video frames in Node and browsers.
-It includes a WebAssembly build of FFmpeg, so you can open a local clip,
-seek to a frame and draw it on a canvas without uploading the video or
-installing FFmpeg.
+It includes a WebAssembly build of FFmpeg. You can decode a local video
+in a worker and get the pixels and presentation time of each frame.
 
-You can use the reader on its own or with the rest of
-[Intercut](https://github.com/kmatzen/intercut). For instance, FFmpeg can
-resize a webcam video and overlay it on a screen recording in one pass.
-The connections between those streams can be hard to follow in a long
-`-filter_complex` string. You can write the graph in a `.ff` file or build it
-in Python, then use this package to preview the result in a browser.
-
-![The Sun, TESS and Earth at frames 24, 60 and 96 of a five-second NASA montage](https://raw.githubusercontent.com/kmatzen/intercut/main/docs/images/shots.webp)
-
-Here are frames 24, 60 and 96 of a [NASA montage](https://github.com/kmatzen/intercut/blob/main/docs/space.md).
-At 24 fps, they fall at 1, 2.5 and 4 seconds. If the frame rate varies,
-use the timestamp returned with each frame.
+You can use the reader on its own or as part of an
+[Intercut](https://github.com/kmatzen/intercut) pipeline. FFmpeg can run
+complex filter graphs, but the connections between streams can be hard
+to follow in a single `-filter_complex` string. Intercut lets you write
+the graph in a `.ff` file or build it in Python. The npm package handles
+frame access in JavaScript once the graph has rendered.
 
 ## Extract a frame in Node
 
@@ -56,6 +49,12 @@ node frame.mjs clip.mp4 0
 To sample several frames, reuse the reader and await each `readAt` in turn.
 See the [contact sheet example](https://github.com/kmatzen/intercut/blob/main/examples/native/strip.mjs).
 
+![The Sun, TESS and Earth at frames 24, 60 and 96 of a five-second NASA montage](https://raw.githubusercontent.com/kmatzen/intercut/main/docs/images/shots.webp)
+
+Here are frames 24, 60 and 96 of a [NASA montage](https://github.com/kmatzen/intercut/blob/main/docs/space.md).
+At 24 fps, they fall at 1, 2.5 and 4 seconds. If the frame rate varies,
+use the timestamp returned with each frame.
+
 ## Formats and memory use
 
 The reader decodes H.264, HEVC and FFV1 video in MP4 or Matroska. Each
@@ -68,8 +67,10 @@ include audio, network protocols or FFmpeg's filter graph engine.
 
 ## Previewing a picture-in-picture edit
 
-Here's how the webcam overlay looks on the server in
-[Intercut's `.ff` language](https://github.com/kmatzen/intercut/blob/main/docs/dsl.md).
+Suppose you want to preview a screen recording with a webcam feed in
+the lower right corner. You can render the two videos together on the
+server using [Intercut's `.ff` language](https://github.com/kmatzen/intercut/blob/main/docs/dsl.md),
+then read the result in JavaScript.
 
 ```ff
 screen = open("clip.mp4")
