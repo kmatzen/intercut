@@ -6,6 +6,13 @@ tagged source with CMake. Do not install the unrelated PyPI project
 `ffmpeg-sdk`. Use a fresh environment when upgrading from a GitHub wheel
 that used that distribution name.
 
+## Changes in v0.4.1
+
+This documentation patch keeps the v0.4.0 runtime. PyPI now shows the
+[Python guide](PYPI.md) with thumbnail, asyncio and frame examples.
+The [npm guide](../wasm/README.md) demonstrates frame extraction in a
+worker and lossless video writing. Both use absolute image URLs.
+
 ## Changes in v0.4.0
 
 - [Choose a primary video clock](sync.md), inspect [timelines and keyframes](timeline.md)
@@ -28,8 +35,8 @@ publication is pending. Install the [FFmpeg prerequisites](../README.md#install-
 first. Use the checkout for the `examples` modules.
 
 ```sh
-python -m pip install https://github.com/kmatzen/intercut/releases/download/v0.4.0/intercut-0.4.0-py3-none-any.whl
-npm install https://github.com/kmatzen/intercut/releases/download/v0.4.0/kmatzen-intercut-0.4.0.tgz
+python -m pip install https://github.com/kmatzen/intercut/releases/download/v0.4.1/intercut-0.4.1-py3-none-any.whl
+npm install https://github.com/kmatzen/intercut/releases/download/v0.4.1/kmatzen-intercut-0.4.1.tgz
 ```
 
 ## Build and verify
@@ -57,7 +64,7 @@ runs Twine and an offline npm dry run, checks public registry digests
 and previews the Homebrew diff. It never publishes.
 
 ```sh
-gh workflow run publish.yml --ref main -f tag=v0.4.0 -f registry=check
+gh workflow run publish.yml --ref main -f tag=v0.4.1 -f registry=check
 ```
 
 | Destination | Effect |
@@ -78,9 +85,9 @@ that GitHub Packages has not already received.
 Verify in fresh Python and npm environments with the new version number.
 
 ```sh
-python -m pip install --index-url https://pypi.org/simple intercut==0.4.0
+python -m pip install --index-url https://pypi.org/simple intercut==0.4.1
 intercut doctor --json
-npm install --registry=https://registry.npmjs.org @kmatzen/intercut@0.4.0
+npm install --registry=https://registry.npmjs.org @kmatzen/intercut@0.4.1
 node --input-type=module -e 'import init from "@kmatzen/intercut"; await init()'
 ```
 
@@ -94,7 +101,7 @@ If repository settings prevent automatic PR creation, use the pushed
 `homebrew/vX.Y.Z` branch or run the same update locally in a clean checkout.
 
 ```sh
-tag=v0.4.0
+tag=v0.4.1
 gh release download "$tag" --dir dist --pattern SHA256SUMS --pattern "intercut-${tag#v}*"
 (cd dist && shasum -a 256 -c SHA256SUMS)
 python3 .github/update_formula.py "dist/intercut-${tag#v}.tar.gz"

@@ -30,6 +30,7 @@ jobs:
       - run: ruff check --select E9,F63,F7,F82 .
       - run: python -m build
       - run: twine check --strict dist/*
+      - run: python .github/check_package_docs.py dist/*.whl
       - name: Verify release version
         if: github.event_name == 'push' && github.ref_type == 'tag'
         run: |
@@ -204,7 +205,9 @@ jobs:
           tsc --version
           bash wasm/test-package.sh build/wasm/dist/*.tgz
       - name: Rehearse the public npm upload without credentials
-        run: npm publish ./build/wasm/dist/*.tgz --dry-run --offline --access public --ignore-scripts --registry=https://registry.npmjs.org
+        run: |
+          python3 .github/check_package_docs.py build/wasm/dist/*.tgz
+          npm publish ./build/wasm/dist/*.tgz --dry-run --offline --access public --ignore-scripts --registry=https://registry.npmjs.org
       - uses: actions/upload-artifact@v4
         with:
           name: wasm-distributions

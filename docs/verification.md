@@ -19,6 +19,10 @@ See [AGENTS.md](../AGENTS.md) for the SDK, frame and device test commands.
 ## Package checks
 
 Every pull request builds the Python wheel and source distribution.
+CI compares the wheel description and npm tarball README with
+[the PyPI guide](PYPI.md) and [the npm guide](../wasm/README.md).
+It rejects relative inline links and checks that referenced
+repository images exist.
 The native jobs install the wheel on Python 3.10, 3.12 and 3.14.
 Python 3.11 and 3.13 run dependency and CLI smoke tests without a checkout.
 On macOS, a disposable Homebrew tap installs the exact source distribution
