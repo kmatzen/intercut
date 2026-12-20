@@ -29,6 +29,16 @@ Use `intercut catalog --search overlay` to find a starting point or
 the [catalog guide](catalog.md) for template parameters, function imports
 and community contributions.
 
+## Explore a program interactively
+
+Run [`intercut tui`](tui.md) to browse the catalog or
+`intercut tui examples/montage.ff --at 1.75` to open an edit. Scrub with
+the arrow keys, inspect source clocks and adjust parameters in memory.
+Press **?** for help and **q** to quit. Rendering requires confirmation.
+
+For a saved pipeline, use `intercut tui --ir preview.json`. For automated
+checks and pipes, use `intercut timeline --ir preview.json --format json`.
+
 ## From a command to a verified video
 
 This example makes two seconds of silent test video, validates an H.264
