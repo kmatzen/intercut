@@ -10,6 +10,71 @@ between filters in a long `-filter_complex` string. With Intercut you can
 name intermediate streams, reuse them across outputs and group related
 steps into functions.
 
+Here’s the same edit in FFmpeg and Intercut. Both versions trim and
+resize a [clip of the Sun](docs/space.md#sources) once, then put a
+grayscale copy beside the original.
+
+![FFmpeg uses split to feed hue and hstack. In Intercut, both filters use the same variable, color. The resulting frame shows the Sun in color on the left and grayscale on the right.](docs/images/filter-comparison.png)
+
+Both versions reset the first retained frame to time zero and encode
+with `libx264` at CRF 18. In the `.ff` version, `reset_pts: true` puts
+`setpts=PTS-STARTPTS` between `trim` and `scale`.
+
+<details>
+<summary>Copy the FFmpeg command and the Intercut program</summary>
+
+Start with a video at least three seconds long named `sun.mp4`. Both versions
+write `pair.mp4`, so run them in separate directories to keep both files.
+
+**FFmpeg** (handwritten)
+
+```sh
+ffmpeg -i sun.mp4 -filter_complex '
+  [0:v:0]trim=start=1:end=3,
+         setpts=PTS-STARTPTS,
+         scale=480:-2,split[color][copy];
+  [copy]hue=s=0[mono];
+  [color][mono]hstack[out]
+' -map '[out]' \
+  -c:v libx264 -crf 18 \
+  -pix_fmt yuv420p \
+  -enc_time_base:v filter \
+  -fps_mode:v passthrough \
+  pair.mp4
+```
+
+**Intercut** (save as `compare.ff`)
+
+```ff
+sun = open("sun.mp4")
+
+cut = sun.v |> trim(start: 1s, end: 3s,
+                    reset_pts: true)
+color = cut |> scale(480, -2)
+mono = color |> hue(s: 0)
+pair = hstack([color, mono])
+
+pair -> "pair.mp4" {
+  video_codec: "libx264", crf: 18,
+  pix_fmt: "yuv420p",
+  video_options: {
+    enc_time_base: "filter",
+    fps_mode: "passthrough"
+  }
+}
+```
+
+Run `intercut compile compare.ff` to inspect the generated command or
+`intercut run compare.ff --no-overwrite` to render it. Intercut adds
+`split` because both `hue` and `hstack` read `color`.
+
+To [keep the original timestamps](docs/dsl.md#select-tracks-and-control-timing)
+through the trim, change `reset_pts` to `false`. That removes `setpts`.
+The output settings use the filter's time base and pass each frame
+through with its resulting timestamp.
+
+</details>
+
 [Installation](#install--quick-start) · [Graph walkthrough](#picture-in-picture) · [Coding agent results](#how-coding-agents-performed) · [Examples](examples/README.md)
 
 ## How it works
