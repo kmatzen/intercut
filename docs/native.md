@@ -20,6 +20,9 @@ The examples write the pixels at their original resolution.
 | Build the same contact sheet in Node | [WebAssembly contact sheet](../examples/native/strip.mjs) | JavaScript release tarball |
 | Inspect an individual frame on a canvas | [Browser viewer](../examples/native/frame.html) | [Serve the browser assets](../wasm/README.md#inspect-a-frame-in-a-browser) |
 
+For processing whole streams, see [native pipeline execution](native-pipelines.md).
+It covers running a graph in C, mapping outputs and checking results against FFmpeg.
+
 ## Build against an installed SDK
 
 Use CMake 3.16+, C11 and C++14 compilers, pkg-config and FFmpeg 7+

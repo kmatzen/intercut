@@ -21,7 +21,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-import ffmpeg_sdk  # noqa: E402
+import ffmpeg_sdk
 
 FAILS: list[str] = []
 
@@ -169,6 +169,7 @@ def check_route_limits(a: Path, b: Path, td: Path) -> None:
             input=json.dumps(plan),
             capture_output=True,
             text=True,
+            check=False,
             timeout=30,
         )
         return json.loads(proc.stdout)
@@ -224,7 +225,7 @@ def check_route_limits(a: Path, b: Path, td: Path) -> None:
 
 def main() -> int:
     build = subprocess.run(
-        [str(ROOT / "c" / "build.sh")], cwd=str(ROOT), capture_output=True, text=True
+        [str(ROOT / "c" / "build.sh")], cwd=str(ROOT), capture_output=True, text=True, check=False
     )
     check("c/build.sh builds libffir.a, ffir, and test_ffir", build.returncode == 0, build.stderr)
     if build.returncode != 0:
@@ -244,6 +245,7 @@ def main() -> int:
             cwd=str(ROOT),
             capture_output=True,
             text=True,
+            check=False,
         )
         check(
             "pure C unit suite (build/test_ffir) passes",
