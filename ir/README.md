@@ -109,6 +109,10 @@ Use the CLI backend for raw options, the managed two-pass runner and typed
 Python progress callbacks. The native executor rejects escape hatches with
 `EscapeHatchUnsupported`.
 
+See [native pipeline coverage](../docs/native-pipelines.md) for output
+routing rules, a comparison with the FFmpeg executable and the timing
+differences observed with two input containers.
+
 To run the quick start plan a second time with the native worker, first
 give the copy a new destination. Run this Python block from the repository
 root with unused filenames.

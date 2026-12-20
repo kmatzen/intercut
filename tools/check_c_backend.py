@@ -12,6 +12,7 @@ RGB24 frame extraction and `EscapeHatchUnsupported` enforcement.
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 import tempfile
@@ -20,7 +21,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-import ffmpeg_sdk  # noqa: E402
+import ffmpeg_sdk
 
 FAILS: list[str] = []
 
@@ -83,9 +84,187 @@ def make_clip(path: Path, src: str, freq: int, duration: int = 2) -> None:
     )
 
 
+def check_native_outputs(src: Path, reference: Path, td: Path) -> None:
+    names = [f"copy-{i}.mkv" for i in range(9)]
+    ir = ffmpeg_sdk.remux(src, names[0]).to_ir()
+    ir["outputs"] = [
+        {**ir["outputs"][0], "id": f"out{i}", "url": name} for i, name in enumerate(names)
+    ]
+    job = ffmpeg_sdk.from_ir(ir)
+    copies = [(td / name).resolve() for name in names]
+    receipt = job.run(backend="libav", workdir=td, overwrite=False)
+    check(
+        "native remux reports all nine destinations",
+        receipt.ok and receipt.files == [str(path) for path in copies] and not receipt.partial,
+        f"files={receipt.files} error={receipt.report}",
+    )
+    if receipt.ok and reference.is_file():
+        for stream in ("v:0", "a:0"):
+            expected = decoded_md5(reference, stream)
+            mismatches = [
+                path.name
+                for path in copies
+                if not path.is_file() or decoded_md5(path, stream) != expected
+            ]
+            check(
+                f"all nine native copies match the CLI remux on {stream}",
+                not mismatches,
+                f"missing or different: {mismatches}",
+            )
+
+    # Exercise the worker's own checks even if Python validation catches these cases.
+    blocked = td / "blocked"
+    blocked.mkdir()
+    sentinel = blocked / names[-1]
+    sentinel.write_bytes(b"keep")
+    failed = job.run(backend="libav", workdir=blocked, overwrite=False, check=False)
+    check(
+        "native remux checks the ninth destination before writing any files",
+        not failed.ok
+        and "already exists" in str(failed.report)
+        and sentinel.name in str(failed.report)
+        and list(blocked.iterdir()) == [sentinel]
+        and sentinel.read_bytes() == b"keep",
+        f"files={failed.files} error={failed.report}",
+    )
+
+    first, second = td / "first.mkv", td / "second.mkv"
+    ir = ffmpeg_sdk.transcode(
+        src, first, scale=(160, 90), video_codec="ffv1", crf=None, audio_codec=None
+    ).to_ir()
+    ir["outputs"].append({**ir["outputs"][0], "id": "out1", "url": str(second)})
+    failed = ffmpeg_sdk.from_ir(ir).run(backend="libav", overwrite=False, check=False)
+    check(
+        "native graph rejects a reused output pad before writing and suggests split",
+        not failed.ok
+        and "split" in str(failed.report)
+        and not first.exists()
+        and not second.exists(),
+        f"files={failed.files} error={failed.report}",
+    )
+
+    # An implicit audio conversion adds a graph with no corresponding IR entry.
+    # The explicit video pad must still resolve to the correct later output.
+    audio = {"select": {"kind": "media", "file": "in0", "media": "audio"}}
+    ir["outputs"][0] = {
+        "id": "out0",
+        "url": str(first),
+        "streams": [{"source": audio, "codec": "pcm_s16le"}],
+    }
+    mixed = ffmpeg_sdk.from_ir(ir).run(backend="libav", overwrite=False)
+    check(
+        "native conversion and explicit video graph route to separate outputs",
+        mixed.ok
+        and decoded_md5(first, "a:0") == decoded_md5(src, "a:0")
+        and ffmpeg_sdk.verify_output(second, frames=50, layout=["video"]).ok,
+        str(mixed.report),
+    )
+
+
+def check_route_limits(a: Path, td: Path) -> None:
+    # Use the C worker directly, including for plans a front end would reject.
+    def run(plan: dict) -> dict:
+        proc = subprocess.run(
+            [ROOT / "build/ffir", "run", "-", "--json"],
+            input=json.dumps(plan),
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+        return json.loads(proc.stdout)
+
+    def timing(path: Path, index: int) -> dict:
+        return json.loads(
+            subprocess.check_output(
+                [
+                    "ffprobe",
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    f"v:{index}",
+                    "-show_entries",
+                    "stream=time_base,sample_aspect_ratio:packet=pts,dts,duration",
+                    "-of",
+                    "json",
+                    path,
+                ]
+            )
+        )
+
+    # FFV1 in Matroska carries the aspect ratio and default duration in the container.
+    b = td / "anamorphic.mkv"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=96x64:rate=24:duration=0.5,setsar=4/3",
+            "-c:v",
+            "ffv1",
+            b,
+        ],
+        check=True,
+    )
+    explicit, implicit = td / "explicit.mkv", td / "implicit.mkv"
+    inputs = [{"id": f"clip{i}", "url": str(a if i < 16 else b)} for i in range(17)]
+    source = {"select": {"kind": "media", "file": "clip16", "media": "video"}}
+    stream = {"source": source, "codec": "copy"}
+    output = {"id": "out0", "url": str(explicit), "streams": [stream] * 33}
+    plan = {"ir_version": "1.0.0", "inputs": inputs, "outputs": [output]}
+    result = run(plan)
+    check(
+        "stream 33 selects named input 17",
+        result["ok"]
+        and decoded_md5(explicit, "v:32") == decoded_md5(b, "v:0")
+        and timing(explicit, 32) == timing(b, 0),
+        result["error"],
+    )
+    if result["ok"]:
+        result = run(ffmpeg_sdk.remux(explicit, implicit).to_ir())
+        check(
+            "implicit copy preserves stream 33",
+            result["ok"]
+            and decoded_md5(implicit, "v:32") == decoded_md5(b, "v:0")
+            and timing(implicit, 32) == timing(b, 0),
+            result["error"],
+        )
+
+    blocked = td / "unsupported.mkv"
+    output.update(
+        url=str(blocked), streams=[dict(stream, bitstream_filters=[{"filter": "null"}] * 9)]
+    )
+    result = run(plan)
+    check(
+        "excess bitstream filters fail before output I/O",
+        not result["ok"] and "bitstream filters" in result["error"] and not blocked.exists(),
+        result["error"],
+    )
+    plan = ffmpeg_sdk.transcode(a, blocked, scale=(160, 90)).to_ir()
+    plan["graphs"] = [dict(plan["graphs"][0], id=f"g{i}") for i in range(33)]
+    result = run(plan)
+    check(
+        "excess graphs fail before output I/O",
+        not result["ok"] and "graphs" in result["error"] and not blocked.exists(),
+        result["error"],
+    )
+    plan["graphs"] = plan["graphs"][:1]
+    label = next(n for n in plan["graphs"][0]["nodes"] if n["kind"] == "label")
+    label["as"] = plan["outputs"][0]["streams"][0]["source"]["pad"] = "v" * 64
+    result = run(plan)
+    check(
+        "graph rendering refuses to shorten pad labels",
+        not result["ok"] and "label" in result["error"] and not blocked.exists(),
+        result["error"],
+    )
+
+
 def main() -> int:
     build = subprocess.run(
-        [str(ROOT / "c" / "build.sh")], cwd=str(ROOT), capture_output=True, text=True
+        [str(ROOT / "c" / "build.sh")], cwd=str(ROOT), capture_output=True, text=True, check=False
     )
     check("c/build.sh builds libffir.a, ffir, and test_ffir", build.returncode == 0, build.stderr)
     if build.returncode != 0:
@@ -105,6 +284,7 @@ def main() -> int:
             cwd=str(ROOT),
             capture_output=True,
             text=True,
+            check=False,
         )
         check(
             "pure C unit suite (build/test_ffir) passes",
@@ -123,6 +303,8 @@ def main() -> int:
                 and decoded_md5(cli_rmx, "a:0") == decoded_md5(c_rmx, "a:0"),
                 f"v={decoded_md5(cli_rmx, 'v:0')} vs {decoded_md5(c_rmx, 'v:0')}",
             )
+        check_native_outputs(a, cli_rmx, td)
+        check_route_limits(a, td)
 
         cli_tr, c_tr = td / "cli_tr.mkv", td / "c_tr.mkv"
         r2a = ffmpeg_sdk.transcode(

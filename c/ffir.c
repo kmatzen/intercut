@@ -469,6 +469,10 @@ int ffir_build_graph_spec(const ffir_pipeline *p, const ffj_val *g, char *buf, s
 {
     const char *raw = ffj_str(ffj_get(g, "raw"), NULL);
     if (raw) {
+        if (strlen(raw) >= cap) {
+            if (err && err_cap) snprintf(err, err_cap, "filter graph exceeds buffer capacity");
+            return -1;
+        }
         snprintf(buf, cap, "%s", raw);
         return 0;
     }
@@ -553,6 +557,11 @@ int ffir_build_graph_spec(const ffir_pipeline *p, const ffj_val *g, char *buf, s
     int auto_seq = 0;
 
     sbuf_t sb = {0};
+    const char *failure = NULL;
+    if (!plabs) {
+        failure = "cannot allocate graph labels";
+        goto finish;
+    }
     for (size_t ti = 0; ti < topo_n; ti++) {
         int ni = topo[ti];
         const ffj_val *node = nodes->u.arr.items[ni];
@@ -561,9 +570,14 @@ int ffir_build_graph_spec(const ffir_pipeline *p, const ffj_val *g, char *buf, s
 
         edge_t in_e[64];
         size_t nin = 0;
-        for (size_t e = 0; e < ne && nin < 64; e++) {
-            if (edges[e].dst_idx == ni)
+        for (size_t e = 0; e < ne; e++) {
+            if (edges[e].dst_idx == ni) {
+                if (nin == sizeof(in_e) / sizeof(in_e[0])) {
+                    failure = "too many input links for native filter";
+                    goto finish;
+                }
                 in_e[nin++] = edges[e];
+            }
         }
         for (size_t a = 0; a < nin; a++)
             for (size_t b = a + 1; b < nin; b++)
@@ -596,7 +610,10 @@ int ffir_build_graph_spec(const ffir_pipeline *p, const ffj_val *g, char *buf, s
             sb_putc(&sb, ']');
         }
 
-        append_filter_node(&sb, node);
+        if (!append_filter_node(&sb, node)) {
+            failure = "cannot render filter node";
+            goto finish;
+        }
 
         int out_pads[64];
         size_t nout = 0;
@@ -606,8 +623,13 @@ int ffir_build_graph_spec(const ffir_pipeline *p, const ffj_val *g, char *buf, s
                 int seen = 0;
                 for (size_t k = 0; k < nout; k++)
                     if (out_pads[k] == pno) seen = 1;
-                if (!seen && nout < 64)
+                if (!seen) {
+                    if (nout == sizeof(out_pads) / sizeof(out_pads[0])) {
+                        failure = "too many output pads for native filter";
+                        goto finish;
+                    }
                     out_pads[nout++] = pno;
+                }
             }
         }
         for (size_t a = 0; a < nout; a++)
@@ -625,6 +647,10 @@ int ffir_build_graph_spec(const ffir_pipeline *p, const ffj_val *g, char *buf, s
                     if (!strcmp(ffj_str(ffj_get(dn, "kind"), ""), "label")) {
                         const char *as = ffj_str(ffj_get(dn, "as"), NULL);
                         if (as) {
+                            if (strlen(as) >= sizeof(lab)) {
+                                failure = "native graph output label is too long";
+                                goto finish;
+                            }
                             snprintf(lab, sizeof(lab), "%s", as);
                             break;
                         }
@@ -643,11 +669,17 @@ int ffir_build_graph_spec(const ffir_pipeline *p, const ffj_val *g, char *buf, s
         }
     }
 
-    snprintf(buf, cap, "%s", sb.data ? sb.data : "");
+    if (sb.len >= cap)
+        failure = "filter graph exceeds buffer capacity";
+    else
+        snprintf(buf, cap, "%s", sb.data ? sb.data : "");
+finish:
+    if (failure && err && err_cap)
+        snprintf(err, err_cap, "%s", failure);
     free(sb.data);
     free(plabs);
     free(edges); free(is_proc); free(has_edge); free(indeg); free(done); free(topo);
-    return 0;
+    return failure ? -1 : 0;
 }
 
 static char g_val_log[512];
