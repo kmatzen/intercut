@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "intercut"
-version = "0.5.0"
+version = "0.5.1"
 description = "Python library for building FFmpeg filter graphs and reading video frames asynchronously."
 readme = "docs/PYPI.md"
 license = "Apache-2.0"

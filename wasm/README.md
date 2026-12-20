@@ -4,12 +4,14 @@
 It includes a WebAssembly build of FFmpeg. You can decode a local video
 in a worker and get the pixels and presentation time of each frame.
 
-You can use the reader on its own or as part of an
-[Intercut](https://github.com/kmatzen/intercut) pipeline. FFmpeg can run
-complex filter graphs, but the connections between streams can be hard
-to follow in a single `-filter_complex` string. Intercut lets you write
-the graph in a `.ff` file or build it in Python. The npm package handles
-frame access in JavaScript once the graph has rendered.
+Use it to extract a thumbnail, build a contact sheet or scrub through a
+clip without uploading it.
+
+FFmpeg can combine many filters in one pass, but it can be hard to follow
+the connections in a long `-filter_complex` string. Intercut's Python
+library and CLI let you name intermediate streams in Python or a `.ff`
+file. Once those tools render the graph, you can [inspect the result in
+JavaScript](#inspect-a-rendered-edit) with this package.
 
 ## Extract a frame in Node
 
@@ -65,26 +67,36 @@ a lossless FFV1 video in Matroska at a fixed frame rate.
 The entire clip has to fit in memory. The WebAssembly build doesn't
 include audio, network protocols or FFmpeg's filter graph engine.
 
-## Previewing a picture-in-picture edit
+## Inspect a rendered edit
 
-Suppose you want to preview a screen recording with a webcam feed in
-the lower right corner. You can render the two videos together on the
-server using [Intercut's `.ff` language](https://github.com/kmatzen/intercut/blob/main/docs/dsl.md),
-then read the result in JavaScript.
+Here are two ways to make the same video. Both trim and resize a clip of
+the Sun once, then place a grayscale copy beside the original. The FFmpeg
+command uses `split` to feed two filters. In Intercut's `.ff` program,
+you reuse the stream named `color` and Intercut adds the split for you.
 
-```ff
-screen = open("clip.mp4")
-camera = open("camera.mp4")
-inset = camera.v |> scale(96, -2)
-picture = overlay(screen.v, inset, x: "W-w-8", y: "H-h-8", sync: "primary")
-picture -> "mix.mkv" { codec("ffv1", media: "video") }
+![FFmpeg splits a scaled clip into two streams. Intercut reuses color in hue and hstack. The output frame shows the Sun in color on the left and grayscale on the right.](https://raw.githubusercontent.com/kmatzen/intercut/main/docs/images/filter-comparison.png)
+
+Use the [FFmpeg command or the Intercut program](https://github.com/kmatzen/intercut#intercut)
+to render `pair.mp4`. The `.ff` program runs with the `intercut` CLI from
+the [Python package](https://pypi.org/project/intercut/). Then run the
+Node script above to extract the first frame. If you already saved a
+`frame.ppm`, move it first.
+
+```sh
+node frame.mjs pair.mp4 0
 ```
 
-The camera might record at 30 fps while the screen runs at 24 fps.
-`sync: "primary"` uses the screen recording's timestamps. The
-[Python package](https://pypi.org/project/intercut/) can run this program
-or build the same graph with Python objects. Once you have `mix.mkv`,
-`node frame.mjs mix.mkv 0` extracts the first frame.
+Open `frame.ppm` to compare the two halves. In JavaScript, the first
+480 pixels of each row in `frame.rgb` hold the color image and the next
+480 hold the grayscale copy.
+
+## Previewing a picture-in-picture edit
+
+The [picture-in-picture walkthrough](https://github.com/kmatzen/intercut#picture-in-picture)
+uses the CLI or Python to put a 30 fps webcam feed in the lower right
+corner of a 24 fps screen recording. The overlay uses `sync: "primary"`
+to keep the screen recording's timestamps. After rendering, run
+`node frame.mjs mix.mkv 0` to inspect the first frame.
 
 If you're using a coding agent to write the edit, include a short example.
 In [our tests](https://github.com/kmatzen/intercut/blob/main/benchmarks/agents/first-attempts.md)

@@ -13,6 +13,17 @@ and pass them between functions.
 For work that needs the pixels, you can read frames asynchronously and
 use them with NumPy, CuPy or PyTorch.
 
+Here’s the [same edit](https://github.com/kmatzen/intercut#intercut) as
+an FFmpeg command and a `.ff` program. Both trim and resize the video
+once, then put a grayscale copy beside the original.
+
+![FFmpeg splits the scaled stream into two branches. Intercut reuses the variable color. The result shows the Sun in color on the left and grayscale on the right.](https://raw.githubusercontent.com/kmatzen/intercut/main/docs/images/filter-comparison.png)
+
+In Python, as in `.ff`, you can pass `color` to both `hue` and `hstack`.
+Intercut adds the `split` filter when it builds the FFmpeg command.
+The [solar footage](https://github.com/kmatzen/intercut/blob/main/docs/space.md#sources)
+is by Tom Bridgman at NASA’s Scientific Visualization Studio.
+
 ## Install
 
 Use Python 3.10 or newer and FFmpeg 7 or newer. Intercut needs `ffmpeg`
@@ -27,6 +38,40 @@ Install Intercut in a virtual environment.
 ```sh
 python -m pip install intercut
 ```
+
+## Try the same edit in Python
+
+Use a video at least three seconds long named `sun.mp4` and an FFmpeg
+build with `libx264`. The following script prints the command and writes
+a silent video to `pair.mp4`.
+
+```python
+import intercut as ff
+
+g = ff.Graph()
+sun = g.input("sun.mp4")
+
+cut = sun.video.trim(start=1, end=3, reset_pts=True)
+color = cut.scale(480, -2)
+mono = color.filter("hue", s=0)
+pair = g.hstack([color, mono])
+
+g.output(
+    "pair.mp4", video=pair,
+    video_codec="libx264", crf=18, pix_fmt="yuv420p",
+    video_options={
+        "enc_time_base": "filter",
+        "fps_mode": "passthrough",
+    },
+)
+job = g.to_pipeline()
+print(job.to_shell())
+job.run(overwrite=False, raise_on_error=True)
+```
+
+`reset_pts=True` inserts `setpts=PTS-STARTPTS` so the first retained frame
+starts at zero. The output uses the filter’s time base and passes each
+frame through with its adjusted timestamp.
 
 ## Picture in picture
 

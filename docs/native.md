@@ -86,7 +86,7 @@ resolve its import. Use Node 22+ and a small, constant-size clip.
 
 ```sh
 mkdir -p build/contact-node
-npm install --prefix build/contact-node https://github.com/kmatzen/intercut/releases/download/v0.5.0/kmatzen-intercut-0.5.0.tgz
+npm install --prefix build/contact-node https://github.com/kmatzen/intercut/releases/download/v0.5.1/kmatzen-intercut-0.5.1.tgz
 cp examples/native/strip.mjs build/contact-node/
 node build/contact-node/strip.mjs "$src" 24 60 96 > build/contact-node/strip.ppm
 ```
@@ -103,5 +103,5 @@ the C++ image to three C extractions joined by FFmpeg. To check Node pixels
 and timestamps too, supply a downloaded package as the first argument.
 
 ```sh
-bash examples/native/check.sh ./kmatzen-intercut-0.5.0.tgz
+bash examples/native/check.sh ./kmatzen-intercut-0.5.1.tgz
 ```
