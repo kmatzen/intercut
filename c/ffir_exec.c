@@ -138,7 +138,7 @@ static int resolve_input_stream(const ffir_pipeline *p, const input_state_t *ins
 
     const AVFormatContext *fc = ins[in_idx].fmt;
     const char *kind = ffj_str(ffj_get(sel, "kind"), "media");
-    if (!strcmp(kind, "index")) {
+    if (!strcmp(kind, "index") || !strcmp(kind, "stream_index")) {
         int si = (int)ffj_num(ffj_get(sel, "index"), 0);
         if (si < 0 || (unsigned)si >= fc->nb_streams)
             return -1;
@@ -165,6 +165,120 @@ static int resolve_input_stream(const ffir_pipeline *p, const input_state_t *ins
         }
     }
     return -1;
+}
+
+typedef struct {
+    const ffj_val *source;
+    const ffj_val *stream;
+    int input;
+    int index;
+} mapped_track;
+
+static const ffj_val *media_settings(const ffj_val *o, enum AVMediaType media)
+{
+    const ffj_val *streams = ffj_get(o, "streams");
+    const char *type = av_get_media_type_string(media);
+    if (!type || !streams || streams->type != FFJ_ARRAY)
+        return NULL;
+    const ffj_val *fallback = NULL;
+    for (size_t i = 0; i < streams->u.arr.len; i++) {
+        const ffj_val *s = streams->u.arr.items[i];
+        const ffj_val *sel = ffj_get(ffj_get(s, "source"), "select");
+        if (!sel)
+            continue;
+        const char *name = ffj_str(ffj_get(s, "media"), ffj_str(ffj_get(sel, "media"), NULL));
+        if (name && !strcmp(type, name))
+            return s;
+        if (!name && !strcmp(ffj_str(ffj_get(sel, "kind"), ""), "all"))
+            fallback = s;
+    }
+    return fallback;
+}
+
+/* A parsed -map [pad] can have its codec on a separate -c:v/-c:a record.
+ * Resolve this before sink negotiation as well as when opening the encoder. */
+static const ffj_val *pad_settings(const ffj_val *o, const ffj_val *s, enum AVMediaType media)
+{
+    if (ffj_get(s, "map_index") && !ffj_get(s, "codec") && !ffj_get(s, "media")) {
+        const ffj_val *settings = media_settings(o, media);
+        if (settings)
+            return settings;
+    }
+    return s;
+}
+
+static ffir_status expand_maps(const ffir_pipeline *p, const ffj_val *o, input_state_t *ins,
+                               mapped_track **tracks, size_t *count, char *err, size_t cap)
+{
+    ffir_map *maps = NULL;
+    size_t n_maps = 0;
+    ffir_status status = ffir_ordered_maps(p, o, &maps, &n_maps, err, cap);
+    if (status != FFIR_OK || !n_maps)
+        return status;
+
+    size_t n = 0, allocated = 0;
+    for (size_t m = 0; m < n_maps; m++) {
+        const ffir_map *map = &maps[m];
+        AVFormatContext *fc = map->input < 0 ? NULL : ins[map->input].fmt;
+        int negate = ffj_bool(ffj_get(map->source, "negate"), 0);
+        int matched = 0;
+        /* A pad is a single track. FFmpeg expands file and media specifiers
+         * in demuxer order, even when previous maps selected the same input. */
+        for (unsigned i = 0; i < (fc ? fc->nb_streams : 1); i++) {
+            if (fc) {
+                int match = avformat_match_stream_specifier(fc, fc->streams[i], map->spec);
+                if (match < 0) {
+                    snprintf(err, cap, "invalid stream map '%d:%s'", map->input, map->spec);
+                    status = FFIR_ERR_SCHEMA;
+                    goto done;
+                }
+                if (!match)
+                    continue;
+            }
+            if (negate) {
+                size_t keep = 0;
+                for (size_t j = 0; j < n; j++) {
+                    mapped_track track = (*tracks)[j];
+                    if (track.input == map->input && track.index == (int)i)
+                        matched = 1;
+                    else
+                        (*tracks)[keep++] = track;
+                }
+                n = keep;
+                continue;
+            }
+            matched = 1;
+            if (n == allocated) {
+                size_t next = allocated ? allocated * 2 : 8;
+                mapped_track *grown = next > INT_MAX || next > SIZE_MAX / sizeof(**tracks)
+                                          ? NULL : realloc(*tracks, next * sizeof(**tracks));
+                if (!grown) {
+                    snprintf(err, cap, "cannot allocate mapped tracks");
+                    status = FFIR_ERR_LIBAV;
+                    goto done;
+                }
+                *tracks = grown;
+                allocated = next;
+            }
+            const ffj_val *s = fc ? media_settings(o, fc->streams[i]->codecpar->codec_type)
+                                  : map->stream;
+            (*tracks)[n++] = (mapped_track){map->source, s, map->input, (int)i};
+        }
+        if (!matched) {
+            snprintf(err, cap, "stream map '%s%d:%s' matched no stream",
+                     negate ? "-" : "", map->input, map->spec);
+            status = FFIR_ERR_IO;
+            goto done;
+        }
+    }
+    if (!n) {
+        snprintf(err, cap, "stream maps leave no output tracks");
+        status = FFIR_ERR_SCHEMA;
+    }
+    *count = n;
+done:
+    free(maps);
+    return status;
 }
 
 static int parse_label_selector(const input_state_t *ins, int n_ins, const char *name,
@@ -475,7 +589,7 @@ static int open_encoder_for_stream(out_state_t *os, out_stream_t *ost,
     if (os->skip_mux)
         return 0;
     const ffj_val *s = ost->ir_stream;
-    const char *cname = ffj_str(ffj_get(s, "codec"), NULL);
+    const char *cname = ffj_str(ffj_get(s, "codec"), ffj_str(ffj_get(os->ir_out, "codec_default"), NULL));
     const AVCodec *enc = NULL;
     if (cname && cname[0]) {
         enc = avcodec_find_encoder_by_name(cname);
@@ -691,7 +805,8 @@ static const AVCodec *find_output_codec_for_pad(const ffir_pipeline *p, const ch
                 continue;
             if (pad && pad[0] && strcmp(sp, pad) != 0)
                 continue;
-            const char *cname = ffj_str(ffj_get(s, "codec"), NULL);
+            s = pad_settings(o, s, mt);
+            const char *cname = ffj_str(ffj_get(s, "codec"), ffj_str(ffj_get(o, "codec_default"), NULL));
             if (cname && cname[0] && strcmp(cname, "copy") != 0)
                 return avcodec_find_encoder_by_name(cname);
             const char *mux = ffir_guess_muxer(o);
@@ -1006,6 +1121,7 @@ static ffir_receipt run_pipeline(const ffir_pipeline *p, const ffir_run_opts *op
 
     input_state_t *ins = NULL;
     out_state_t *outs = NULL;
+    mapped_track *tracks = NULL;
     graph_state_t graphs[MAX_GRAPHS] = {0};
     int n_ins = 0, n_outs = 0, n_graphs = 0;
     int64_t total_frames = 0;
@@ -1185,6 +1301,9 @@ static ffir_receipt run_pipeline(const ffir_pipeline *p, const ffir_run_opts *op
 
         const ffj_val *sts = ffj_get(o, "streams");
         size_t count = sts && sts->type == FFJ_ARRAY ? sts->u.arr.len : 0;
+        rec.status = expand_maps(p, o, ins, &tracks, &count, err, sizeof(err));
+        if (rec.status != FFIR_OK)
+            goto cleanup;
         int implicit_copy = !count && codec_default && !strcmp(codec_default, "copy") && !skip_mux;
         if (implicit_copy)
             count = ins[0].fmt->nb_streams;
@@ -1201,10 +1320,34 @@ static ffir_receipt run_pipeline(const ffir_pipeline *p, const ffir_run_opts *op
         }
         if (!implicit_copy) {
             for (size_t si = 0; si < count; si++) {
-                const ffj_val *s = sts->u.arr.items[si];
-                const ffj_val *src = ffj_get(s, "source");
+                const mapped_track *track = tracks ? &tracks[si] : NULL;
+                const ffj_val *s = track ? track->stream : sts->u.arr.items[si];
+                const ffj_val *src = track ? track->source : ffj_get(s, "source");
                 const char *gid = src ? ffj_str(ffj_get(src, "graph"), NULL) : NULL;
                 const char *pad = src ? ffj_str(ffj_get(src, "pad"), NULL) : NULL;
+                int g_idx = -1, go_idx = -1;
+                if (gid && pad) {
+                    /* Conversion graphs appended during output setup have no IR entry. */
+                    for (int gi = 0; gi < (int)explicit_graphs; gi++) {
+                        const char *ir_gid = ffj_str(ffj_get(ir_graphs->u.arr.items[gi], "id"), "");
+                        if (strcmp(ir_gid, gid) != 0)
+                            continue;
+                        for (int k = 0; k < graphs[gi].n_outs; k++) {
+                            if (!strcmp(graphs[gi].outs[k].pad, pad) ||
+                                (graphs[gi].n_outs == 1 && !graphs[gi].outs[k].pad[0])) {
+                                g_idx = gi;
+                                go_idx = k;
+                                break;
+                            }
+                        }
+                    }
+                    if (g_idx < 0 || go_idx < 0) {
+                        snprintf(err, sizeof(err), "pad '%s' on graph '%s' not found", pad, gid);
+                        rec.status = FFIR_ERR_SCHEMA;
+                        goto cleanup;
+                    }
+                    s = pad_settings(o, s, graphs[g_idx].outs[go_idx].media);
+                }
                 const char *cname = ffj_str(ffj_get(s, "codec"), codec_default);
                 int is_copy = cname && !strcmp(cname, "copy");
                 const ffj_val *bsfs = ffj_get(s, "bitstream_filters");
@@ -1226,27 +1369,7 @@ static ffir_receipt run_pipeline(const ffir_pipeline *p, const ffir_run_opts *op
                 ost->has_out_dur = has_o_dur;
                 ost->out_dur_us = o_dur_us;
 
-                if (gid && pad) {
-                    int g_idx = -1, go_idx = -1;
-                    /* Conversion graphs appended during output setup have no IR entry. */
-                    for (int gi = 0; gi < (int)explicit_graphs; gi++) {
-                        const char *ir_gid = ffj_str(ffj_get(ir_graphs->u.arr.items[gi], "id"), "");
-                        if (strcmp(ir_gid, gid) != 0)
-                            continue;
-                        for (int k = 0; k < graphs[gi].n_outs; k++) {
-                            if (!strcmp(graphs[gi].outs[k].pad, pad) ||
-                                (graphs[gi].n_outs == 1 && !graphs[gi].outs[k].pad[0])) {
-                                g_idx = gi;
-                                go_idx = k;
-                                break;
-                            }
-                        }
-                    }
-                    if (g_idx < 0 || go_idx < 0) {
-                        snprintf(err, sizeof(err), "pad '%s' on graph '%s' not found", pad, gid);
-                        rec.status = FFIR_ERR_SCHEMA;
-                        goto cleanup;
-                    }
+                if (g_idx >= 0) {
                     graph_out_t *go = &graphs[g_idx].outs[go_idx];
                     if (go->out_idx >= 0) {
                         snprintf(err, sizeof(err), "pad '%s' on graph '%s' already mapped, use %s",
@@ -1269,17 +1392,25 @@ static ffir_receipt run_pipeline(const ffir_pipeline *p, const ffir_run_opts *op
                     }
                 } else if (src && ffj_get(src, "select")) {
                     int in_i = 0, st_i = 0;
-                    if (resolve_input_stream(p, ins, n_ins, ffj_get(src, "select"), &in_i, &st_i) != 0) {
+                    if (track) {
+                        in_i = track->input;
+                        st_i = track->index;
+                    } else if (resolve_input_stream(p, ins, n_ins, ffj_get(src, "select"), &in_i, &st_i) != 0) {
                         snprintf(err, sizeof(err), "input stream selector matched no stream");
                         rec.status = FFIR_ERR_IO;
                         goto cleanup;
                     }
                     AVStream *ist = ins[in_i].fmt->streams[st_i];
                     ost->media = ist->codecpar->codec_type;
-                    if ((ost->media == AVMEDIA_TYPE_VIDEO && disable_v) ||
-                        (ost->media == AVMEDIA_TYPE_AUDIO && disable_a)) {
+                    const char *type = av_get_media_type_string(ost->media);
+                    if (type && !strcmp(ffj_str(ffj_get(pol, type), ""), "disable")) {
                         os->n_streams--;
                         continue;
+                    }
+                    if (!is_copy && ost->media != AVMEDIA_TYPE_VIDEO && ost->media != AVMEDIA_TYPE_AUDIO) {
+                        rec.status = FFIR_ERR_UNSUPPORTED;
+                        snprintf(err, sizeof(err), "native %s streams require stream copy", type ? type : "unknown");
+                        goto cleanup;
                     }
                     ost->src_in_idx = in_i;
                     ost->src_stream_idx = st_i;
@@ -1378,6 +1509,8 @@ static ffir_receipt run_pipeline(const ffir_pipeline *p, const ffir_run_opts *op
             }
         }
 
+        free(tracks);
+        tracks = NULL;
         if (!os->n_streams && !skip_mux) {
             rec.status = FFIR_ERR_UNSUPPORTED;
             snprintf(err, sizeof(err), "no active native streams for output '%s'", url);
@@ -1704,6 +1837,7 @@ cleanup:
         free(ins[ii].decs);
         avformat_close_input(&ins[ii].fmt);
     }
+    free(tracks);
     free(outs);
     free(ins);
     return rec;
