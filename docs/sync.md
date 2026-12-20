@@ -133,3 +133,17 @@ With `--json`, read `errors` for the location, expected and actual values
 and a repair hint. Verification returns 0 on success, 1 for an unreadable
 file or failed assertion and 2 for invalid arguments. For problems detected
 before rendering, see [pipeline diagnostics](diagnostics.md).
+
+### When the last packet does not decode
+
+On Debian FFmpeg 7.1.5, resetting timestamps with `setpts=PTS-STARTPTS`
+on a 24 fps Matroska input with a millisecond clock can produce a
+libx264 MP4 with 72 packets and only 71 decoded pictures. The MP4
+playback interval ends at the last picture's PTS. The same result occurs
+with [direct FFmpeg commands in #72](https://github.com/kmatzen/intercut/issues/72).
+
+Intercut leaves FFmpeg's packet durations and timestamps intact. For a
+render expected to keep all 72 pictures, run
+`intercut verify onlyset.mp4 --frames 72 --duration 3 --json`.
+The check fails if a picture is missing or the duration cannot be verified.
+Use `--reference` when both files should have identical absolute video PTS.

@@ -19,6 +19,13 @@ from ffmpeg_sdk.keyframes import Keyframes, bind
 
 def _time(value):
     text = str(value).strip()
+    try:
+        return _parse_time(text)
+    except ZeroDivisionError as exc:
+        raise ValueError(f"Invalid timeline time {text!r} (zero denominator)") from exc
+
+
+def _parse_time(text):
     if ":" in text:
         parts = text.lstrip("+-").split(":")
         return (-1 if text.startswith("-") else 1) * sum(

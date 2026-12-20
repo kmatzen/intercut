@@ -263,6 +263,52 @@ def test_mix_with_delayed_contribution():
     assert track.clips[1].source_start == 0
 
 
+def test_ascii_montage_to_stdout(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    args = ["timeline", str(EXAMPLES / "montage.ff"), "--format", "ascii", "--width", "72"]
+    assert main([*args, "--at", "7/4"]) == 0
+    out, err = capsys.readouterr()
+    assert not err and not list(tmp_path.iterdir())
+    assert out.isascii() and "\x1b" not in out
+    lines = out.splitlines()
+    assert lines[0].startswith("@ 1.75s") and max(map(len, lines)) == 72
+    assert {line.index("|") for line in lines if "|" in line} == {lines[1].index("|")}
+    assert [s.strip() for s in lines if "source" in s] == [
+        "source 2s",
+        "source 3/4s",
+        "source 7/4s",
+    ]
+    assert any("fade" in line and "*|*" in line for line in lines)
+
+
+def test_text_playhead_is_exact_at_a_cut():
+    t = ff.from_file(EXAMPLES / "montage.ff").to_timeline()
+    before = t.to_text(at="1.999999", ascii=True)
+    assert before.startswith("@ 1.999999s") and before.count("source ") == 3
+    assert t.to_text(at=2).count("source ") == 2
+    assert t.to_text(at="1001/30000").startswith("@ 1001/30000s")
+    unknown = ff.from_cli("ffmpeg -i a -map 0:v:0 -c copy o.mkv").to_timeline()
+    assert unknown.to_text(at=0).splitlines()[1].endswith("?")
+
+
+def test_ascii_cut_shares_one_boundary():
+    g = ff.Graph()
+    a, b = g.input("a.mov", duration=1), g.input("b.mov", duration=1)
+    g.output("out.mov", video=g.concat([a.video, b.video]))
+    _, track, left, right = g.to_pipeline().to_timeline().to_text(width=72, ascii=True).splitlines()
+    assert left.index("#") == track.index("#")
+    assert len(left) == right.index("#")
+    assert len(right) == len(track)
+
+
+def test_invalid_timeline_time_returns_json_error(capsys):
+    args = ["timeline", str(EXAMPLES / "montage.ff"), "--format", "json", "--at", "1/0"]
+    assert main(args) == 2
+    error = json.loads(capsys.readouterr().out)
+    assert not error["ok"] and error["stage"] == "timeline"
+    assert "zero denominator" in error["error"]
+
+
 def test_hierarchical_text_and_agent_query(capsys):
     grid = ff.from_file(EXAMPLES / "pip_grid.ff").to_timeline()
     text = grid.to_text(width=96, expanded=True, ascii=True, at=1)

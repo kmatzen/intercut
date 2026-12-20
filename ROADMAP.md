@@ -6,18 +6,18 @@ BGR conventions and view lifetimes. The SDK exposes pixel formats, dimensions,
 strides, timestamps and retained storage. It owns decoding, conversion, encoding
 and validation. The existing pipeline IR remains the serializable job format.
 
-## v0.5.0 · Inspect, edit and verify
+## v0.5.0 · Plan, run and verify FFmpeg pipelines
 
 [Track the release and deferred work in #46](https://github.com/kmatzen/intercut/issues/46).
-The first two items extend the [terminal inspector](docs/tui.md).
-The remaining three are planned follow-ups.
+Intercut turns a media pipeline into inspectable FFmpeg operations. Keep
+the CLI usable in scripts and leave playback, project state and editing
+sessions to clients of the SDK.
 
-| Issue | Acceptance check |
+| Area | Acceptance check |
 | --- | --- |
-| [#47 Composited previews](https://github.com/kmatzen/intercut/issues/47) | Compare a dissolve, wipe and animated overlay with independently rendered frames. |
-| [#48 Frame navigation](https://github.com/kmatzen/intercut/issues/48) | Step both directions through variable presentation times and compare with sequential decoding. |
-| [#49 Persistent edits](https://github.com/kmatzen/intercut/issues/49) | Undo, redo and reopen an edited project without changing the original. |
-| [#50 Audio visualization](https://github.com/kmatzen/intercut/issues/50) | Align waveforms, levels and playhead for delayed tracks and fades. |
+| [Timeline](docs/timeline.md) | Print a fixed-width ASCII diagram without media. At the same output time, show the same active sources as the JSON query. |
+| [Timing](docs/sync.md) | Compare decoded presentation times and packet DTS with equivalent direct FFmpeg commands, including irregular input and B-frames. Document upstream differences across FFmpeg builds. |
+| [Verification](docs/sync.md#check-a-saved-video) | Report missing frames, unknown durations and timing mismatches. Keep FFmpeg's output intact. |
 | [#51 Content assertions](https://github.com/kmatzen/intercut/issues/51) | Detect incorrect pictures and audio even when timestamps match. |
 
 ## SDK workstreams

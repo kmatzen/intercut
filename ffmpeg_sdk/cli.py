@@ -8,8 +8,7 @@ Commands:
     intercut compile   <FILE.ff | --ir FILE | -- ffmpeg ...>   Print the compiled ffmpeg command
     intercut decompile <--ir FILE | -- ffmpeg ...>             Decompile ffmpeg CLI or IR into .ff
     intercut graph     <FILE.ff | --ir FILE | -- ffmpeg ...>   Render pipeline DAG (ascii|mermaid|dot)
-    intercut timeline  <FILE.ff | --ir FILE>                   Export SVG, HTML or JSON timing
-    intercut tui       [FILE.ff | --ir FILE]                   Explore and render in a terminal
+    intercut timeline  <FILE.ff | --ir FILE>                   Print a timeline or export SVG, HTML or JSON
     intercut parse     <FILE.ff | -- ffmpeg ...>               Emit Pipeline IR JSON
     intercut run       <FILE.ff | --ir FILE | -- ffmpeg ...>   Validate and execute with typed receipt
     intercut lsp                                               Start the .ff Language Server on stdio
@@ -186,16 +185,6 @@ def _cmd_check(args: argparse.Namespace) -> int:
         for note in report.surface_notes:
             print(f"  [note] {note}")
     return 0 if report.ok else 1
-
-
-def _cmd_tui(args: argparse.Namespace) -> int:
-    from ffmpeg_sdk._tui import run
-
-    if getattr(args, "cmd", None):
-        raise ValueError("Use a .ff program or --ir FILE, without trailing arguments")
-    return run(
-        args.file, args.ir, _parse_set_params(args.set), args.probe_inputs, args.at, args.step
-    )
 
 
 def _cmd_timeline(args: argparse.Namespace) -> int:
@@ -623,7 +612,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_graph.add_argument("cmd", nargs="*", help=".ff file or ffmpeg command after --")
     p_graph.set_defaults(func=_cmd_graph)
 
-    timeline = sub.add_parser("timeline", help="Plan output tracks and transitions")
+    timeline = sub.add_parser("timeline", help="Print or export tracks and transitions")
     timeline.add_argument("--ir", help="Path to Pipeline IR JSON")
     timeline.add_argument(
         "--format",
@@ -641,7 +630,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--expand", action="store_true", help="Expand composition and filter lanes"
     )
     timeline.add_argument("--width", type=int, help="Terminal columns (40 to 500)")
-    timeline.add_argument("--at", help="Inspect an output instant in seconds")
+    timeline.add_argument("--at", help="Inspect an output time in seconds, e.g. 1.75 or 7/4")
     timeline.add_argument(
         "--frame", metavar="NODE", help="Render the selected intermediate at --at to a new PNG"
     )
@@ -657,20 +646,6 @@ def build_parser() -> argparse.ArgumentParser:
     _add_set_arg(timeline)
     timeline.add_argument("cmd", nargs="*")
     timeline.set_defaults(func=_cmd_timeline)
-
-    tui = sub.add_parser("tui", help="Explore and render a timeline in an interactive terminal")
-    source = tui.add_mutually_exclusive_group()
-    source.add_argument(
-        "file", nargs="?", metavar="FILE.ff", help="Open a program (default: browse catalog)"
-    )
-    source.add_argument("--ir", metavar="FILE", help="Open a saved pipeline IR")
-    _add_set_arg(tui)
-    tui.add_argument(
-        "--probe-inputs", action="store_true", help="Read input durations for planning"
-    )
-    tui.add_argument("--at", default="0", help="Initial playhead time in seconds or HH:MM:SS")
-    tui.add_argument("--step", default="0.25", help="Positive scrub interval, e.g. 1001/30000")
-    tui.set_defaults(func=_cmd_tui)
 
     p_lsp = sub.add_parser("lsp", help="Start the .ff Language Server (JSON-RPC over stdio)")
     p_lsp.set_defaults(func=_cmd_lsp)
@@ -728,9 +703,6 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return int(args.func(args))
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, SystemExit) as exc:
-        if args.subcommand == "tui":
-            print(f"tui: {exc}", file=sys.stderr)
-            return 2
         if args.subcommand == "timeline":
             if args.format == "json" and not args.output:
                 print(json.dumps({"ok": False, "error": str(exc), "stage": "timeline"}))

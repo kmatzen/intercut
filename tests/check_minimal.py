@@ -2,10 +2,10 @@
 
 import importlib.util
 import json
-from importlib.metadata import distribution
 import subprocess
 import sys
 import tempfile
+from importlib.metadata import distribution
 from pathlib import Path
 
 import ffmpeg_sdk
@@ -17,6 +17,17 @@ package = distribution("intercut")
 assert package.metadata["License-Expression"] == "Apache-2.0"
 assert package.metadata["License-File"] == "LICENSE"
 assert package.read_text("licenses/LICENSE") == (Path(__file__).parents[1] / "LICENSE").read_text()
+files = {p.as_posix() for p in package.files}
+assert {"tools/av_probe.c", "tools/make_surface.py", "tools/ir_roundtrip.py"} <= files
+assert not any(p.startswith(("runtime/fixtures/", "tools/check", "tools/write_")) for p in files)
+assert files.isdisjoint(
+    {
+        "tools/byte_identity.py",
+        "tools/capture_runtime.py",
+        "tools/fmt_schema.py",
+        "tools/make_ledger.py",
+    }
+)
 assert intercut.__all__ == ffmpeg_sdk.__all__
 for name in ffmpeg_sdk.__all__:
     assert getattr(intercut, name) is getattr(ffmpeg_sdk, name), name

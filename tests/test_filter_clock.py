@@ -1,6 +1,8 @@
 """Rendering a simple edit must preserve the clock chosen by its last filter."""
 
+import json
 import subprocess
+from itertools import pairwise
 
 import pytest
 
@@ -46,6 +48,38 @@ def test_filter_preserves_irregular_timestamps(tmp_path, rate, interface):
         pipe = g.to_pipeline()
     subprocess.run(["ffmpeg", "-v", "error", *pipe.plan()[0]], check=True, timeout=15)
     ff.assert_output(out, frames=rate * 2, timestamps=True, reference=src)
+
+
+def test_trim_reset_matches_ffmpeg_with_irregular_pts_and_b_frames(tmp_path):
+    src, ref, out = (tmp_path / name for name in ("source.mkv", "ffmpeg.mp4", "intercut.mp4"))
+
+    def render(*args):
+        subprocess.run(["ffmpeg", "-v", "error", *args], check=True, timeout=15)
+
+    # Drop every fifth picture so cadence varies beyond millisecond rounding.
+    pattern = "testsrc2=s=96x64:r=24:d=2,select='not(eq(mod(n,5),3))'"
+    render("-f", "lavfi", "-i", pattern, "-fps_mode", "passthrough", "-c:v", "ffv1", src)
+    trim = "trim=start=0.25:end=1.75,setpts=PTS-STARTPTS"
+    timing = ["-enc_time_base", "filter", "-fps_mode", "passthrough"]
+    reorder = "bframes=3:b-adapt=0:scenecut=0"
+    render("-i", src, "-vf", trim, *timing, "-c:v", "libx264", "-x264-params", reorder, ref)
+    g = ff.Graph()
+    clip = g.input(src).video.trim(start=0.25, end=1.75)
+    g.output(out, video=clip, video_codec="libx264", video_options={"x264-params": reorder})
+    render(*g.to_pipeline().plan()[0])
+
+    def clock(path):
+        fields = "stream=time_base:packet=pts,dts,duration,flags"
+        cmd = ["ffprobe", "-v", "error", "-show_entries", fields, "-of", "json", path]
+        return json.loads(subprocess.check_output(cmd, timeout=15))
+
+    expected = clock(ref)
+    pts = [p["pts"] for p in expected["packets"]]
+    assert min(pts) == 0 and pts != sorted(pts)
+    steps = [b - a for a, b in pairwise(sorted(pts))]
+    assert 2 * max(steps) > 3 * min(steps)
+    assert clock(out) == expected
+    ff.assert_output(out, reference=ref, timestamps=True)
 
 
 def test_filter_clock_is_per_track_and_survives_round_trip():
