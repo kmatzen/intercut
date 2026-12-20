@@ -86,8 +86,13 @@ def test_preview_reaps_child(monkeypatch, cancel):
     pipe, track = _edit(__file__, "unused.nut")
     events = []
 
+    class Pipe:
+        async def read(self):
+            events.append("drain")
+
     class Child:
         returncode = None
+        stdout = Pipe()
 
         async def communicate(self):
             await asyncio.Future()
@@ -116,4 +121,4 @@ def test_preview_reaps_child(monkeypatch, cancel):
     if not cancel:
         monkeypatch.setattr(still, "_TIMEOUT", 0)
     asyncio.run(run())
-    assert events == ["kill", "wait"]
+    assert events == ["kill", "drain", "wait"]

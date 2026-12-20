@@ -6,7 +6,23 @@ BGR conventions and view lifetimes. The SDK exposes pixel formats, dimensions,
 strides, timestamps and retained storage. It owns decoding, conversion, encoding
 and validation. The existing pipeline IR remains the serializable job format.
 
-The version numbers below are planning targets. A working subset does not
+## v0.5.0 · Inspect, edit and verify
+
+[Track the release and deferred work in #46](https://github.com/kmatzen/intercut/issues/46).
+The first two items extend the [terminal inspector](docs/tui.md).
+The remaining three are planned follow-ups.
+
+| Issue | Acceptance check |
+| --- | --- |
+| [#47 Composited previews](https://github.com/kmatzen/intercut/issues/47) | Compare a dissolve, wipe and animated overlay with independently rendered frames. |
+| [#48 Frame navigation](https://github.com/kmatzen/intercut/issues/48) | Step both directions through variable presentation times and compare with sequential decoding. |
+| [#49 Persistent edits](https://github.com/kmatzen/intercut/issues/49) | Undo, redo and reopen an edited project without changing the original. |
+| [#50 Audio visualization](https://github.com/kmatzen/intercut/issues/50) | Align waveforms, levels and playhead for delayed tracks and fades. |
+| [#51 Content assertions](https://github.com/kmatzen/intercut/issues/51) | Detect incorrect pictures and audio even when timestamps match. |
+
+## SDK workstreams
+
+The version numbers below are historical planning targets. A working subset does not
 mean a milestone has shipped. See [session examples and limitations](docs/video.md).
 
 | Target | Available in this branch | Remaining acceptance criteria |

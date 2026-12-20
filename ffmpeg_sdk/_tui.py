@@ -6,10 +6,12 @@ import asyncio
 import os
 import sys
 import textwrap
+from bisect import bisect_left, bisect_right
 from contextlib import suppress
 from pathlib import Path
 
 from ffmpeg_sdk import _catalog, dsl
+from ffmpeg_sdk._tui_frames import composite, index_frames
 from ffmpeg_sdk._tui_preview import preview
 from ffmpeg_sdk._tui_render import RenderController, targets
 from ffmpeg_sdk.pipeline import Pipeline
@@ -20,9 +22,11 @@ _TABS = ("Timeline", "Streams", "Parameters", "Render")
 _HELP = """1-4 / Tab    Switch views
 Up / Down    Select a track or parameter
 Left / Right Scrub by the --step interval
+, / .        Previous / next video frame by presentation time
 [ / ]        Jump to the previous or next clip or effect boundary
 g            Go to seconds, a fraction, or HH:MM:SS
 x            Expand the timeline into filter branches
+P            Preview the selected output after video filters
 p            Preview the first active video source, unfiltered
 Enter        Edit a parameter in memory. Ctrl-U clears the field.
 d            Restore the selected parameter's declared default
@@ -65,6 +69,9 @@ class Studio:
         self.expanded = self.help = False
         self.message = self.prompt = self.buffer = ""
         self.still = None
+        self.view = ""
+        self.steps = []
+        self.times = ()
         self.job = RenderController()
         self.catalog = []
         self.name = self.path.name if self.path else "Catalog"
@@ -114,6 +121,7 @@ class Studio:
         self.param = min(self.param, max(0, len(fields) - 1))
         self.job = RenderController()
         self.command = None
+        self.times = ()
         self.catalog = []
         self.scroll = None
 
@@ -170,11 +178,48 @@ class Studio:
         elif len(key) == 1 and key.isprintable():
             self.buffer += key
 
+    def _move_frame(self, key):
+        # Between frames, move to the first PTS strictly in the requested direction.
+        if key == ",":
+            i = bisect_left(self.times, self.at) - 1
+        else:
+            i = bisect_right(self.times, self.at)
+        self.at = self.times[max(0, min(i, len(self.times) - 1))]
+
+    def _frame_at(self):
+        i = bisect_right(self.times, self.at) - 1
+        if i < 0:
+            return None
+        end = self.timeline.tracks[self.track].end
+        if self.at > self.times[-1] and (end is None or self.at >= end):
+            return None
+        return i
+
+    async def _inspect(self, width, height):
+        track = self.timeline.tracks[self.track]
+        if not self.times:
+            self.times = await index_frames(self.pipe, track)
+            for key in self.steps:
+                self._move_frame(key)
+            self.steps.clear()
+        if self.view == "step":
+            self.still = None
+            self.view = ""
+            return
+        i = self._frame_at()
+        if i is None:
+            raise ValueError("No known frame here. Use , or . to reach a frame")
+        rows = await composite(self.pipe, track, i, width, height - 1)
+        title = f"Composite  V{track.index}  #{i}  {self.times[i]}s  {Path(track.output).name}"
+        return title, rows
+
     async def dismiss(self):
         if self.still:
             self.still.cancel()
             await asyncio.gather(self.still, return_exceptions=True)
             self.still = None
+            self.steps.clear()
+            self.view = ""
 
     async def close(self):
         await self.dismiss()
@@ -198,9 +243,20 @@ class Studio:
                 self.prompt = "quit"
                 return
             return True
+        viewing = self.view == "P"
         if self.still:
+            if (
+                key in (",", ".")
+                and self.view in ("step", "P")
+                and not self.times
+                and not self.still.done()
+            ):
+                # Preserve rapid keypresses without restarting the first scan.
+                self.steps.append(key)
+                return
+            old = self.view
             await self.dismiss()
-            if key in ("p", "ESC"):
+            if key in (old, "ESC"):
                 return
         if key == "?":
             self.help, self.scroll = not self.help, None
@@ -225,14 +281,28 @@ class Studio:
                 self.param = (self.param + delta) % len(self.fields)
             elif self.tab in (0, 1):
                 self.track = (self.track + delta) % len(self.timeline.tracks)
+                self.times = ()
             self.scroll = None
-        elif key in ("LEFT", "RIGHT", "[", "]"):
-            self._scrub(key)
+        elif key in ("P", ",", ".", "LEFT", "RIGHT", "[", "]"):
+            if key in ("LEFT", "RIGHT", "[", "]"):
+                self._scrub(key)
+                if not viewing:
+                    return
+            if key in (",", "."):
+                if self.times:
+                    self._move_frame(key)
+                    if not viewing:
+                        return
+                else:
+                    self.steps.append(key)
+            self.view = "P" if viewing or key == "P" else "step"
+            self.still = asyncio.create_task(self._inspect(width, height))
         elif key == "g":
             self.prompt, self.buffer = "go", ""
         elif key == "x":
             self.expanded, self.tab, self.scroll = not self.expanded, 0, None
         elif key == "p":
+            self.view = "p"
             track = self.timeline.tracks[self.track]
             self.still = asyncio.create_task(preview(self.pipe, track, self.at, width, height - 1))
         elif key == "l":
@@ -326,11 +396,16 @@ class Studio:
             return rows, self.choice
         if self.still:
             if not self.still.done():
-                return [("Decoding source...", "video")], 0
+                status = "Decoding source..."
+                if self.view != "p":
+                    status = (
+                        "Decoding composite..." if self.times else "Indexing presentation times..."
+                    )
+                return [(status, "video")], 0
             try:
                 title, lines = self.still.result()
             except (ValueError, OSError, RuntimeError) as exc:
-                return [(str(exc), "accent")], 0
+                return [(line, "accent") for line in _wrap(exc, width)], 0
             return [(title, "accent")] + [(line, "") for line in lines], 0
         if self.tab == 0:
             return self._diagram(width, ascii)
@@ -359,10 +434,12 @@ class Studio:
         if self.catalog:
             return "Up/Down select   Enter open   q quit"
         if self.still:
-            return "Esc return   q quit"
+            if self.view == "P":
+                return "Esc back   , . frame   p source   Left/Right scrub   q quit"
+            return "Esc back   P composite   q quit"
         hints = (
-            "Arrows navigate   g go to   x expand   p preview",
-            "Arrows navigate   g go to   p preview",
+            "P composite  p source  , . frame  g go to  x expand",
+            "P composite  p source  , . frame  g go to",
             "Up/Down select   Enter edit   d reset",
             "PgUp/PgDn scroll",
         )
@@ -401,6 +478,11 @@ class Studio:
             track = self.timeline.tracks[self.track]
             fx = [e.name for e in track.effects if e.start <= self.at < e.end]
             note = f"{track.media.upper()} {track.index}    step {self.step}s"
+            index = self._frame_at()
+            if index is not None:
+                note = (
+                    f"V{track.index}  #{index} at {self.times[index]}s   {len(self.times)} frames"
+                )
             if fx:
                 note += "    " + " + ".join(fx)
         if len(rows) > height and not self.prompt and not self.message:
@@ -452,6 +534,8 @@ async def _loop(screen, curses, studio):
                 w,
                 studio.job.state,
                 studio.job.progress,
+                studio.at,
+                bool(studio.times),
                 studio.still and studio.still.done(),
             )
             if frame != state:

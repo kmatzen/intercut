@@ -34,6 +34,8 @@ and community contributions.
 Run [`intercut tui`](tui.md) to browse the catalog or
 `intercut tui examples/montage.ff --at 1.75` to open an edit. Scrub with
 the arrow keys, inspect source clocks and adjust parameters in memory.
+With local media, press **Shift+P** for the composited picture and use
+**,** and **.** to step through video frames in presentation order.
 Press **?** for help and **q** to quit. Rendering requires confirmation.
 
 For a saved pipeline, use `intercut tui --ir preview.json`. For automated

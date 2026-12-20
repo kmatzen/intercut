@@ -32,6 +32,53 @@ Use trusted programs and media. Loading a program evaluates imports and
 can probe local inputs. Media and output paths are relative to the working
 directory, and imports resolve relative to the program.
 
+## Inspect the finished composition
+
+To try the montage with real inputs, generate the [offline example](../examples/README.md#cut-a-highlight-montage)
+in a fresh directory from the checkout. The example uses the optional
+NumPy dependency to draw the clips. The TUI itself needs no NumPy.
+
+```sh
+python -m examples.montage --output build/tui-montage
+(cd build/tui-montage && intercut tui ../../examples/montage.ff --at 3.25 --probe-inputs)
+```
+
+Press **Shift+P** to see the composite. Frame **78** is halfway through the
+wipe from the second shot into the third. Press **,** and **.** to move
+the edge one frame at a time. Switch to **p** for the first contributing
+source, then **Shift+P** to compare it with the blend. Press **Esc** to
+return to the timeline. Jump to `1.75` using **g** and open the composite
+again to see the dissolve at frame **42**.
+
+![Terminal composite at frame 78. A vertical edge separates the daylight and night shots.](images/tui-composite.svg)
+
+### How frame stepping works
+
+- The first frame command runs the selected video branch through FFmpeg
+  and collects each frame's integer presentation timestamp and time base.
+  The index uses presentation order even when the decoder reorders B-frames.
+  It includes filter changes such as `fps`, trimming and timestamp resets.
+- Frame numbers start at zero. Between timestamps, **,** moves to the earlier
+  picture and **.** to the later one. Stepping stops at the first or last
+  frame. The composite shows the last picture at or before the playhead
+  within the known range. Its caption shows the picture's exact timestamp.
+  Unknown final duration can limit preview to the last observed timestamp.
+- The index stays in memory for the selected track. Switching tracks,
+  reloading or applying a successful edit clears it. Press **l** after
+  replacing media on disk. Each picture request evaluates the filters
+  from the beginning so stateful effects see preceding frames.
+- **Esc** cancels inspection. Each scan or picture request has a 60-second
+  timeout. Scans over 250,000 frames, ambiguous maps, and repeated, missing
+  or decreasing timestamps produce an error. Try a shorter trim or explicit
+  stream selection.
+
+This is the filtered video before encoding. Previewing never opens the
+production destinations. Select a video track with local file inputs
+and supported filters. Raw filters, loops, forced input formats, output
+seeks, `shortest` and explicit output rate changes can prevent inspection.
+Use a graph trim or `fps` filter to express timing in the graph. Use
+[`intercut verify`](sync.md) to check the actual encoded file.
+
 ## Keys
 
 | Keys | Action |
@@ -42,7 +89,9 @@ directory, and imports resolve relative to the program.
 | **[**, **]** | Jump between clip and effect boundaries across the timeline. |
 | **g** | Enter a time such as `7/4`, `1750ms` or `00:00:01.75`. |
 | **x** | Toggle nested filter branches and inspect animated values. |
-| **p**, **Esc** | Show or dismiss a text preview of the first active video source on the selected track. |
+| **Shift+P** | Preview the selected video composition, including transitions and animated properties. |
+| **,** and **.** | Step backward or forward by one video picture in the timeline, inspector or composite view. |
+| **p**, **Esc** | Preview the first active unfiltered source or leave a preview. |
 | **Enter**, **Ctrl-U**, **Enter** | Edit a parameter, clear its old value and apply the new one. Use **Esc** to discard. |
 | **d**, **l** | Restore the selected default or reload the file with current overrides. |
 | **r**, **y** | Review output paths and confirm a render. Any other key dismisses the prompt. |
@@ -75,8 +124,8 @@ Choose **Palette-optimized GIF**. Press **Enter**, then **p** to
 decode a source frame. The preview uses the mapped source time and stream
 index. It shows unfiltered luminance as text. Some filters such as
 `tile` have no known source clock in the planner. The TUI skips the
-preview in that case. To inspect a composited or
-filtered frame, use the [intermediate frame command](timeline.md).
+source preview in that case. Try **Shift+P** for the filtered output
+or the [intermediate frame command](timeline.md) for a specific node.
 
 Press **Esc**, then **4** to review the planned command. Press **r**,
 check the destination and press **y**. The TUI runs one render through

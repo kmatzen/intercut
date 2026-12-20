@@ -15,7 +15,7 @@ _RAMP = " .:-=+*#%@"
 _TIMEOUT = 8
 
 
-async def _decode(*args: str) -> bytes:
+async def _decode(*args: str, timeout: int | None = None) -> bytes:
     try:
         process = await asyncio.create_subprocess_exec(
             "ffmpeg",
@@ -30,15 +30,43 @@ async def _decode(*args: str) -> bytes:
     except OSError as exc:
         raise ValueError("Cannot start FFmpeg for the preview") from exc
     try:
-        data, _ = await asyncio.wait_for(process.communicate(), _TIMEOUT)
+        data, _ = await asyncio.wait_for(
+            process.communicate(), timeout if timeout is not None else _TIMEOUT
+        )
     except asyncio.TimeoutError as exc:
         raise ValueError("Preview timed out") from exc
     finally:
         if process.returncode is None:
             with suppress(ProcessLookupError):
                 process.kill()
+            # A cancelled index scan can leave a full stdout pipe. On asyncio
+            # the transport may wait for this pipe before completing wait().
+            if process.stdout is not None:
+                await process.stdout.read()
             await process.wait()
-    return b"" if process.returncode else data
+    if process.returncode:
+        raise ValueError("Could not decode preview. Check the inputs and filters")
+    return data
+
+
+def _fit(width: int, height: int) -> tuple[int, int, str]:
+    # Terminal cells are about twice as tall as they are wide.
+    w, h = min(width, 200), min(height, 100)
+    if w < 1 or h < 1:
+        raise ValueError("Not enough room for a preview")
+    filters = (
+        f"scale=w='max(1,min({w},round({h}*dar*2)))':"
+        f"h='max(1,min({h},round({w}/dar/2)))':flags=area,"
+        f"setsar=1,format=gray,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2"
+    )
+    return w, h, filters
+
+
+def _rows(data: bytes, w: int, h: int) -> list[str]:
+    if len(data) != w * h:
+        raise ValueError("Could not decode a video frame at this time")
+    pixels = "".join(_RAMP[value * len(_RAMP) // 256] for value in data)
+    return [pixels[i : i + w] for i in range(0, len(pixels), w)]
 
 
 async def preview(
@@ -66,22 +94,14 @@ async def preview(
     except OSError as exc:
         raise ValueError("Cannot access preview input") from exc
 
-    w, h = min(width, 200), min(height, 100)
-    if w < 1 or h < 1:
-        raise ValueError("Not enough room for a preview")
+    w, h, fit = _fit(width, height)
     seek = round(clip.source_time(at) * 1_000_000)
     if not 0 <= seek < 2**63:
         raise ValueError("Source time is outside the preview range")
 
     # Keep preroll and round PTS upwards so the sample at zero uses the last
-    # frame at or before the seek point. Terminal cells are about twice as tall
-    # as they are wide. Fit the display aspect ratio, then center in gray8.
-    filters = (
-        "fps=1:start_time=0:round=up,"
-        f"scale=w='max(1,min({w},round({h}*dar*2)))':"
-        f"h='max(1,min({h},round({w}/dar/2)))':flags=area,"
-        f"setsar=1,format=gray,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2"
-    )
+    # frame at or before the seek point.
+    filters = "fps=1:start_time=0:round=up," + fit
     data = await _decode(
         "-protocol_whitelist",
         "file",
@@ -102,9 +122,6 @@ async def preview(
         "rawvideo",
         "pipe:1",
     )
-    if len(data) != w * h:
-        raise ValueError("Could not decode a video frame at this time")
-    pixels = "".join(_RAMP[value * len(_RAMP) // 256] for value in data)
     name = "".join(c if c.isprintable() else "?" for c in path.name)
     caption = f"Source (unfiltered)  v:{clip.index}  {seek / 1_000_000:.3f}s  {name}"
-    return caption, [pixels[i : i + w] for i in range(0, len(pixels), w)]
+    return caption, _rows(data, w, h)

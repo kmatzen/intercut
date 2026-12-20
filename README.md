@@ -142,7 +142,9 @@ intercut timeline examples/animated.ff --at 1.5
 
 In an interactive terminal, run `intercut tui examples/montage.ff --at 1.75`
 to inspect the first crossfade. Press **x** for the filter branches,
-**2** for the active source clocks and **q** to quit. Run
+**2** for the active source clocks and **q** to quit. With local media,
+[press **Shift+P** to preview the composite](docs/tui.md#inspect-the-finished-composition)
+and step through frames with **,** and **.**. Run
 [`intercut tui`](docs/tui.md) without arguments to open the catalog.
 
 [Run an asynchronous edit](docs/async.md), stream CLI progress, or try

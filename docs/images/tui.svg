@@ -23,6 +23,6 @@
 <text x="46" y="465" fill="#f8c368" textLength="924" lengthAdjust="spacingAndGlyphs">  fade out                                      │                             ◆◆◆◆◆◆</text>
 <text x="46" y="517" fill="#f8c368" textLength="308" lengthAdjust="spacingAndGlyphs">VIDEO 0    step 1/4s    fade</text>
 <rect x="46" y="524" width="924" height="26" fill="#e2e8ef"/>
-<text x="46" y="543" fill="#0d1828" textLength="858" lengthAdjust="spacingAndGlyphs"> ? help   q quit   r render   Arrows navigate   g go to   x expand   p preview</text>
+<text x="46" y="543" fill="#0d1828" textLength="891" lengthAdjust="spacingAndGlyphs"> ? help   q quit   r render   P composite  p source  , . frame  g go to  x expand</text>
 </g>
 </svg>
