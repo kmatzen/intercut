@@ -237,17 +237,17 @@ def shard_name(kind: str, name: str) -> str:
     return f"{kind}__{name.replace('/', '_').replace(',', '_')}.json"
 
 
-def write_index(objects: dict) -> int:
+def write_index(objects: dict, directory: Path) -> int:
     """One small file per object: a pipeline names a handful of objects, and a 41 MB
     document cannot be read inside a 100 ms budget. Generated and gitignored;
     surface.json stays the committed, reviewable artifact."""
-    INDEX_DIR.mkdir(parents=True, exist_ok=True)
+    directory.mkdir(parents=True, exist_ok=True)
     for (kind, name), obj in objects.items():
-        (INDEX_DIR / shard_name(kind, name)).write_text(json.dumps(obj))
+        (directory / shard_name(kind, name)).write_text(json.dumps(obj))
     names: dict[str, list[str]] = {}
     for kind, name in objects:
         names.setdefault(kind, []).append(name)
-    (INDEX_DIR / "_names.json").write_text(json.dumps({k: sorted(v) for k, v in names.items()}))
+    (directory / "_names.json").write_text(json.dumps({k: sorted(v) for k, v in names.items()}))
     # The file-level vocabulary is the same for every pipeline: the generic format
     # context plus every protocol table. Cold, 32 shard reads cost more than the whole
     # validation budget, so they ship merged into one read.
@@ -256,7 +256,7 @@ def write_index(objects: dict) -> int:
         if kind == "protocol":
             for k, v in obj["options"].items():
                 io_opts.setdefault(k, v)
-    (INDEX_DIR / "_io.json").write_text(json.dumps(io_opts))
+    (directory / "_io.json").write_text(json.dumps(io_opts))
     return len(objects)
 
 
@@ -402,8 +402,12 @@ def gates(m: dict, objects: dict, cap: dict, *, out=None) -> list[str]:
 
 def main(argv: list[str], *, out=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument(
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument(
         "--check", action="store_true", help="regenerate in memory and fail on drift or a gate"
+    )
+    mode.add_argument(
+        "--index-only", type=Path, help="write just the validated runtime index to this directory"
     )
     ap.add_argument("--probe", default=str(ROOT / "build" / "av_probe.tsv"))
     a = ap.parse_args(argv)
@@ -425,12 +429,10 @@ def main(argv: list[str], *, out=None) -> int:
     m = manifest(objects, stats, probe_meta, snap, opaque, orphans)
     fails = gates(m, objects, snap["capabilities"], out=out)
 
-    body = {
-        "meta": m,
-        "objects": {f"{k}/{name}": obj for (k, name), obj in sorted(objects.items())},
-    }
-    doc = render_doc(m)
-    if a.check:
+    if a.index_only:
+        if not fails:
+            write_index(objects, a.index_only)
+    elif a.check:
         if MANIFEST_PATH.exists():
             committed = json.loads(MANIFEST_PATH.read_text())
             for key in (
@@ -450,14 +452,18 @@ def main(argv: list[str], *, out=None) -> int:
                         f"the live build says {m.get(key)!r} (run "
                         "tools/make_surface.py)"
                     )
-        if DOC_PATH.exists() and DOC_PATH.read_text() != doc:
+        if DOC_PATH.exists() and DOC_PATH.read_text() != render_doc(m):
             fails.append("surface/SURFACE.md is stale (run tools/make_surface.py)")
     else:
+        body = {
+            "meta": m,
+            "objects": {f"{k}/{name}": obj for (k, name), obj in sorted(objects.items())},
+        }
         SURFACE_DIR.mkdir(exist_ok=True)
         SURFACE_PATH.write_text(json.dumps(body) + "\n")
-        write_index(objects)
+        write_index(objects, INDEX_DIR)
         MANIFEST_PATH.write_text(json.dumps(m, indent=2) + "\n")
-        DOC_PATH.write_text(doc)
+        DOC_PATH.write_text(render_doc(m))
 
     print(
         f"surface  {m['objects']} objects, {m['options']} options, "
