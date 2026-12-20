@@ -4,9 +4,9 @@ build-backend = "hatchling.build"
 
 [project]
 name = "intercut"
-version = "0.4.0"
-description = "Intercut builds, validates and runs FFmpeg pipelines from Python, C and the .ff language."
-readme = "README.md"
+version = "0.4.1"
+description = "Build, validate and run FFmpeg pipelines in Python. Read video frames with their presentation timestamps."
+readme = "docs/PYPI.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
@@ -23,7 +23,7 @@ classifiers = [
 
 [project.urls]
 Homepage = "https://github.com/kmatzen/intercut"
-Documentation = "https://github.com/kmatzen/intercut#readme"
+Documentation = "https://github.com/kmatzen/intercut/blob/main/docs/python.md"
 Issues = "https://github.com/kmatzen/intercut/issues"
 Source = "https://github.com/kmatzen/intercut"
 Changelog = "https://github.com/kmatzen/intercut/releases"
