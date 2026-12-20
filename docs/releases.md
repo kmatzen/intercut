@@ -6,6 +6,27 @@ tagged source with CMake. Do not install the unrelated PyPI project
 `ffmpeg-sdk`. Use a fresh environment when upgrading from a GitHub wheel
 that used that distribution name.
 
+## Changes in v0.5.0
+
+You can now check the contents of a render against a reference with
+[`intercut verify` and `verify_output`](sync.md#check-a-saved-video).
+Compare selected pictures or regions, audio samples and stream order.
+You can also measure audio drift against the sample clock.
+
+- Inspect a [timeline](timeline.md) as plain ASCII or JSON and check
+  which sources are active at a particular time. Use `intercut reference`
+  and the [program catalog](catalog.md) offline.
+- Newly compiled Graph and `.ff` edits preserve irregular timestamps on
+  supported filtered video tracks. Recompile existing programs to use
+  these defaults. Saved plans keep their recorded options.
+- The [native backend](native-pipelines.md) routes multiple outputs,
+  honors explicit stream maps and tracks audio timing in samples. It
+  reports invalid FFmpeg options and unsupported mappings that older
+  versions could ignore. Check the result of each run when upgrading.
+
+The public C ABI and the [Node and browser frame API](../wasm/README.md)
+are unchanged. The JavaScript package shares the release number.
+
 ## Changes in v0.4.4
 
 The [Python](PYPI.md) and [JavaScript](../wasm/README.md) guides follow
@@ -42,8 +63,8 @@ publication is pending. Install the [FFmpeg prerequisites](../README.md#install-
 first. Use the checkout for the `examples` modules.
 
 ```sh
-python -m pip install https://github.com/kmatzen/intercut/releases/download/v0.4.4/intercut-0.4.4-py3-none-any.whl
-npm install https://github.com/kmatzen/intercut/releases/download/v0.4.4/kmatzen-intercut-0.4.4.tgz
+python -m pip install https://github.com/kmatzen/intercut/releases/download/v0.5.0/intercut-0.5.0-py3-none-any.whl
+npm install https://github.com/kmatzen/intercut/releases/download/v0.5.0/kmatzen-intercut-0.5.0.tgz
 ```
 
 ## Build and verify
@@ -71,7 +92,7 @@ runs Twine and an offline npm dry run, checks public registry digests
 and previews the Homebrew diff. It never publishes.
 
 ```sh
-gh workflow run publish.yml --ref main -f tag=v0.4.4 -f registry=check
+gh workflow run publish.yml --ref main -f tag=v0.5.0 -f registry=check
 ```
 
 | Destination | Effect |
@@ -92,9 +113,9 @@ that GitHub Packages has not already received.
 Verify in fresh Python and npm environments with the new version number.
 
 ```sh
-python -m pip install --index-url https://pypi.org/simple intercut==0.4.4
+python -m pip install --index-url https://pypi.org/simple intercut==0.5.0
 intercut doctor --json
-npm install --registry=https://registry.npmjs.org @kmatzen/intercut@0.4.4
+npm install --registry=https://registry.npmjs.org @kmatzen/intercut@0.5.0
 node --input-type=module -e 'import init from "@kmatzen/intercut"; await init()'
 ```
 
@@ -108,7 +129,7 @@ If repository settings prevent automatic PR creation, use the pushed
 `homebrew/vX.Y.Z` branch or run the same update locally in a clean checkout.
 
 ```sh
-tag=v0.4.4
+tag=v0.5.0
 gh release download "$tag" --dir dist --pattern SHA256SUMS --pattern "intercut-${tag#v}*"
 (cd dist && shasum -a 256 -c SHA256SUMS)
 python3 .github/update_formula.py "dist/intercut-${tag#v}.tar.gz"

@@ -25,7 +25,7 @@ def _base_ir(
         "ir_version": "1.0.0",
         "generator": {
             "name": "intercut",
-            "version": "0.4.4",
+            "version": "0.5.0",
             "source": source,
         },
         "inputs": inputs,

@@ -341,7 +341,7 @@ class StdioLSPServer:
                                 "triggerCharacters": [".", ">", "(", ":", " "],
                             },
                         },
-                        "serverInfo": {"name": "intercut-lsp", "version": "0.4.4"},
+                        "serverInfo": {"name": "intercut-lsp", "version": "0.5.0"},
                     },
                 }
             )
