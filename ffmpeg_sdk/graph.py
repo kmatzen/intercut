@@ -82,7 +82,6 @@ class _NodeSpec:
     inputs: list[Stream] = dataclasses.field(default_factory=list)
     output_media: list[str] = dataclasses.field(default_factory=list)
     payload: dict[str, Any] = dataclasses.field(default_factory=dict)
-    preserve_pts: bool = False
 
 
 @dataclasses.dataclass
@@ -97,6 +96,14 @@ class _OutputSpec:
     overwrite: bool = False
     seek: dict[str, Any] | None = None
     raw: list[str] = dataclasses.field(default_factory=list)
+
+
+def _has_output_timing(output: _OutputSpec, entry: dict[str, Any]) -> bool:
+    """Avoid conflicting with a caller-selected output clock or frame rate."""
+    timing = {"r", "fpsmax", "fps_mode", "vsync", "enc_time_base"}
+    keys = [*output.options, *(entry.get("options") or {})]
+    keys.extend(token[1:] for token in output.raw if token.startswith("-"))
+    return any(key.partition(":")[0] in timing for key in keys)
 
 
 class Stream:
@@ -519,7 +526,6 @@ class Graph:
                 "blend", [base, video], output_media="video",
                 all_opacity=0, repeatlast=0, eof_action="pass",
             )
-        self._nodes[-1].preserve_pts = True
         return video
 
     def hstack(self, streams: Sequence[Stream], **kwargs: Any) -> Stream:
@@ -797,13 +803,6 @@ class Graph:
         def is_filtered(st: Stream) -> bool:
             return by_id[st.node_id].kind != "decode"
 
-        # FFmpeg's automatic CFR conversion and encoder clock can quantize
-        # even an exact filter graph. Scope passthrough to affected outputs.
-        timed = set()
-        for node in active_nodes:
-            if node.preserve_pts or any(source.node_id in timed for source in node.inputs):
-                timed.add(node.id)
-
         consumers: dict[tuple[str, int], int] = {}
 
         def bump(st: Stream) -> None:
@@ -926,7 +925,16 @@ class Graph:
                 for key in ("codec", "pix_fmt", "rc", "options", "bitstream_filters", "frames"):
                     if key in entry and entry[key] is not None:
                         st_ir[key] = entry[key]
-                if st.media == "video" and st.node_id in timed:
+                # A guessed frame rate can round even a single hflip's last
+                # timestamp. Use the actual filter clock, including after fps
+                # and setpts. Direct maps and explicit CLI rate options keep
+                # their own timing. MPEG-1/2 and Part 2 constrain time bases.
+                if (
+                    st.media == "video"
+                    and is_filtered(st)
+                    and entry.get("codec") not in ("copy", "mpeg1video", "mpeg2video", "mpeg4")
+                    and not _has_output_timing(out_spec, entry)
+                ):
                     st_ir.update(fps_mode="passthrough", enc_time_base="filter")
                 streams_ir.append(st_ir)
 

@@ -94,6 +94,36 @@ It checks exact rational presentation times, stream layout, codecs,
 pixels, a continuous 48 kHz audio clock and all 96,000 PCM samples.
 All three cases must pass for one successful solution.
 
+## Compare models and repairs
+
+See the [two-model study](first-attempts.md) for a separate comparison of
+six editing tasks with and without a syntax reference.
+
+Pass `--attempts` to `score` to count submissions through that stage, including
+the first one. Record the final stage even when the first submission passed.
+Use `--attempts 1` for an unchanged final submission and `--attempts 2` after
+one repair. Combine the JSON lines from all models for one prompt condition.
+
+```sh
+python -m benchmarks.agents summarize scores.jsonl > summary.json
+```
+
+The JSON array groups results by model and arm. Each stage reports attempted
+tasks, passes, pass rate, silent failures, total submissions and repairs.
+`per_solved` divides usage across **all** tasks in that stage by the number
+of passes. A missing measurement makes that metric's total and average
+`null`. With no passes all per-solution metrics are `null`. First and final
+figures stand alone because measurements are cumulative.
+
+Other graders can supply the same fields. Use nonempty strings for `model`,
+`arm`, `task` and `pair`, a `stage` of `first` or `final`, and booleans for
+`passed` and `silent_failure`. Optional fields are `attempts`, `elapsed_seconds`,
+`tokens`, `cost_usd` and `tool_calls`. Record usage once per task. Use
+`null` or omit unknown values if the runner only reports batch totals.
+Within a model and arm, `matched` counts task and pair IDs with both stages.
+`recovered` counts failures that became passes, and `regressed` counts the
+reverse. Duplicate scores for the same stage and trial are rejected.
+
 ## Interpretation
 
 In the [pre-policy revision](https://github.com/kmatzen/intercut/commit/b8c207bfea75c3ff60b7ec805050341bbd7f774e),

@@ -56,24 +56,45 @@ for issue in report.diagnostics:
 When validation raises `ff.ValidationError`, use
 `exc.report.diagnostics`. This also works with `run_async`.
 
+## Repair a .ff program
+
+Run `intercut check --json edit.ff` before rendering. A DSL error exits
+with status 2. The first entry in `diagnostics` has stage `dsl`, a
+`source:line:column` location with one-based coordinates, and a repair
+hint. The top-level `stage` identifies the CLI command. In Python, catch
+`ff.DSLSyntaxError` or `ff.DSLEvalError` from `ff.from_file` and inspect
+`exc.diagnostic`. The latter also catches `ff.DSLTypeError`.
+
+| If the script contains | Try | Reason |
+| --- | --- | --- |
+| `a = input("clip.nut")` | `a = open("clip.nut")` | The keyword `input` starts a declaration such as `input a = "clip.nut"`. |
+| `let v = a.v` | `v = a.v` | Bind a name by assigning it directly. |
+| `a.v \| hflip()` | `a.v \|> hflip()` | The pipe operator uses both characters. |
+| `a.audio[1]` | `a.stream("audio", 1)` | Select the second audio track on the original clip. Brackets on a stream take time ranges such as `a.a[0s..1s]`. |
+
+Recheck after each edit. Use `intercut reference` for the compact syntax
+guide, or see the [language walkthrough](dsl.md).
+
 ## Diagnostic codes
 
 Branch on `code`. Messages and hints are intended for people and may change.
-The original error arrays remain available on the check report. Each diagnostic
-corresponds to one message in those arrays, so a missing encoder can appear in
-both the surface and live preflight stages. A location identifies a field,
-graph node, input ID or live probe component. Unknown values of `actual` and
-`expected` are JSON null. Seek times use seconds.
+For validation failures, the original error arrays remain available on the
+check report. Each diagnostic corresponds to one message in those arrays,
+so a missing encoder can appear in both the surface and live preflight
+stages. A location identifies a source position, field, graph node,
+input ID or live probe component. Unknown values of `actual` and `expected`
+are JSON null. Seek times use seconds.
 
 | Stage | Codes | Next check |
 | --- | --- | --- |
+| dsl | `dsl_syntax`, `dsl_evaluation`, `dsl_type` | Inspect the indicated source position and apply the hint before checking again. |
 | schema | `invalid_ir` | Inspect the field or link against the [IR schema](../ir/ir.schema.json). |
 | surface | `unknown_encoder`, `unknown_filter`, `invalid_option` | Inspect `intercut caps --kind encoder --json` or `--kind filter` and check option values. |
 | preflight | `preflight_format`, `preflight_codec`, `preflight_container`, `preflight_pix_fmt`, `preflight_filter`, `preflight_failed` | Confirm local codec, container, pixel format and graph compatibility. |
 | input | `input_missing`, `probe_failed`, `stream_unavailable`, `seek_out_of_range` | Inspect the file and the probed stream counts and duration. |
 
-Validation failures from `compile --json`, `run --json` and the terminal
-validation error event of `run --jsonl` also include `diagnostics`.
-Parsing failures can occur before a report exists. Inspect exit status and
-handle unknown codes conservatively. See the [CLI guide](cli.md) for the
-render workflow.
+DSL and validation failures from `compile --json`, `run --json` and the
+terminal error event of `run --jsonl` also include `diagnostics`. File
+and argument errors can occur before a diagnostic exists. Inspect exit
+status and handle unknown codes conservatively. See the [CLI guide](cli.md)
+for the render workflow.

@@ -4,6 +4,31 @@ Use the [checkout installation](../README.md#install--quick-start) for the
 commands in this guide. `python -m intercut` works anywhere you would use
 `intercut`. Run `intercut COMMAND --help` for the flags on your installed version.
 
+## Get the .ff syntax reference
+
+Run `intercut reference` to print a short [`.ff` program](dsl.md) with notes on
+filters, cuts, track selection, overlays and multiple outputs. It works offline
+without FFmpeg or input media. For agent prompts, `intercut reference --json`
+returns the SDK `version` and the same source in `reference`.
+
+The example flips the video from `input.mkv` vertically and writes a silent
+`flipped.nut`. Use a fresh directory with your own video or the test clip
+generated below. Review the program before rendering.
+
+```sh
+intercut reference > edit.ff
+intercut check edit.ff --probe-inputs --json
+intercut run edit.ff --no-overwrite
+```
+
+The optional audio lines require a second audio track. Leave them commented
+for the silent test clip.
+
+Use `intercut catalog --search overlay` to find a starting point or
+`intercut catalog primary --json` for metadata and complete source. See
+the [catalog guide](catalog.md) for template parameters, function imports
+and community contributions.
+
 ## From a command to a verified video
 
 This example makes two seconds of silent test video, validates an H.264

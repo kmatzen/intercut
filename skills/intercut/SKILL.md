@@ -16,6 +16,32 @@ a tool or development library was not found. Check local encoders with
 `intercut caps --kind encoder --json`. Use `intercut` from an activated
 environment or `python -m intercut` with the same interpreter as the SDK.
 
+## Write a .ff edit
+
+Run `intercut reference` for this example or `intercut reference --json`
+for `version` and `reference`. Adapt the paths and check the selected tracks
+with `intercut check edit.ff --probe-inputs --json` before rendering.
+
+```ff
+# Intercut .ff uses one statement per line. Bind names with = and quote strings.
+src = open("input.mkv")
+picture = src.v |> vflip()
+picture -> "flipped.nut" { codec("ffv1", media: "video") }
+
+# src.v and src.a select the first video and audio. Track indices start at 0.
+# To include the second audio track, pair streams and add pcm() to the output.
+# mix = clip(video: picture, audio: src.stream("audio", 1))
+# mix -> "mix.nut" { codec("ffv1", media: "video"), pcm() }
+
+# Slice a clip or stream with src[0.25s..2s]. End excluded, each track resets to 0.
+# Pipe to FFmpeg filters with |> and use key: value for named arguments.
+# view = src.v |> crop(w: 64, h: 48, x: 0, y: 0) |> hflip()
+# Reuse names for branches and write a separate -> statement for each output.
+# Combine compatible streams with a ++ b, hstack([a, b]) or vstack([a, b]).
+# overlay(base, top, x: 8, y: 8, sync: "primary") follows base timestamps
+# and holds the latest top frame at or before each one.
+```
+
 ## Plan, validate and run
 
 Use a local clip with one video stream for this example. Run from the
@@ -54,6 +80,13 @@ animated property, look up the current node IDs before editing. Use
 correct node and a local key time. Recheck the saved pipeline. Decode
 intermediate frames only for trusted local media with `--frame NODE --at
 SECONDS -o NEW.png`.
+
+## Find reusable source
+
+Use `intercut catalog --search overlay --json` or `intercut catalog --kind
+macro --json` for offline discovery. Inspect requirements and the `source`
+from `intercut catalog ID --json` before saving or running anything. Use
+a fresh directory for relative imports and verify the output.
 
 ## Choose an interface
 
