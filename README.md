@@ -10,6 +10,70 @@ between filters in a long `-filter_complex` string. With Intercut you can
 name intermediate streams, reuse them across outputs and group related
 steps into functions.
 
+Here’s the same edit in FFmpeg and Intercut. Both versions trim and
+resize a [clip of the Sun](docs/space.md#sources) once, then put a
+grayscale copy beside the original.
+
+![FFmpeg uses split to feed hue and hstack. In Intercut, both filters use the same variable, color. The resulting frame shows the Sun in color on the left and grayscale on the right.](docs/images/filter-comparison.png)
+
+The slice `sun.v[1s..3s]` runs `trim` and then `setpts=PTS-STARTPTS`
+before resizing. That gives the first retained frame a timestamp of zero.
+The output setting `h264(crf: 18)` selects the `libx264` encoder.
+
+<details>
+<summary>Copy the code and see how to control timestamps and encoding</summary>
+
+Start with a video at least three seconds long named `sun.mp4`. Both versions
+write `pair.mp4`, so run them in separate directories to keep both files.
+
+**FFmpeg** (handwritten)
+
+```sh
+ffmpeg -i sun.mp4 -filter_complex '
+  [0:v]trim=1:3,setpts=PTS-STARTPTS,
+       scale=480:-2,split[color][copy];
+  [copy]hue=s=0[mono];
+  [color][mono]hstack[out]
+' -map '[out]' -c:v libx264 -crf 18 \
+  pair.mp4
+```
+
+**Intercut** (save as `compare.ff`)
+
+```ff
+sun = open("sun.mp4")
+
+color = sun.v[1s..3s]
+        |> scale(480, -2)
+mono = color |> hue(s: 0)
+pair = hstack([color, mono])
+
+pair -> "pair.mp4" { h264(crf: 18) }
+```
+
+Run `intercut compile compare.ff` to inspect the generated command or
+`intercut run compare.ff --no-overwrite` to render it. Intercut adds
+`split` because both `hue` and `hstack` read `color`.
+
+To keep the original frame timestamps through the [trim](docs/dsl.md#select-tracks-and-control-timing),
+replace the `color` assignment with these lines. Setting `reset_pts: false`
+omits `setpts` from the graph.
+
+```ff
+color = sun.v |> trim(start: 1s, end: 3s, reset_pts: false)
+              |> scale(480, -2)
+```
+
+To name the encoder directly, replace the output line with the
+equivalent `codec` call. You can also choose another encoder available
+in your FFmpeg build and supply its options.
+
+```ff
+pair -> "pair.mp4" { codec("libx264", crf: 18) }
+```
+
+</details>
+
 [Installation](#install--quick-start) · [Graph walkthrough](#picture-in-picture) · [Coding agent results](#how-coding-agents-performed) · [Examples](examples/README.md)
 
 ## How it works
