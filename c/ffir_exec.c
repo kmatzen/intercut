@@ -25,6 +25,7 @@
 #include <libavutil/imgutils.h>
 #include <libavutil/mathematics.h>
 #include <libavutil/opt.h>
+#include <libavutil/parseutils.h>
 #include <libavutil/pixdesc.h>
 #include <libavutil/time.h>
 #include <libswscale/swscale.h>
@@ -93,6 +94,7 @@ typedef struct {
     int64_t max_frames;
     int64_t frames_sent;
     int64_t next_pts;
+    int auto_video_clock;
     int64_t out_seek_us;
     int has_out_seek;
     int64_t out_dur_us;
@@ -211,6 +213,7 @@ static const ffj_val *media_settings(const ffj_val *o, enum AVMediaType media)
 static int has_stream_options(const ffj_val *s)
 {
     return ffj_get(s, "options") || ffj_get(s, "pix_fmt") || ffj_get(s, "rc") ||
+           ffj_get(s, "enc_time_base") || ffj_get(s, "fps_mode") ||
            ffj_get(s, "frames") || ffj_get(s, "bitstream_filters");
 }
 
@@ -523,6 +526,10 @@ static const char *copy_encoder_option(const ffj_val *stream)
         return opts->u.obj.keys[0];
     if (ffj_get(stream, "pix_fmt"))
         return "pix_fmt";
+    if (ffj_get(stream, "enc_time_base"))
+        return "enc_time_base";
+    if (ffj_get(stream, "fps_mode"))
+        return "fps_mode";
     return ffj_get(stream, "rc") ? "rc" : NULL;
 }
 
@@ -669,15 +676,27 @@ static int encode_and_mux(out_state_t *os, out_stream_t *ost, AVFrame *frame,
             (*total_frames)++;
             return 0;
         }
-        if (ost->media == AVMEDIA_TYPE_VIDEO && (ost->enc->flags & AV_CODEC_FLAG_FRAME_DURATION) &&
-            frame->duration > 0)
-            frame->duration = av_rescale_q(frame->duration, frame_tb, ost->enc->time_base);
-        if (frame->pts != AV_NOPTS_VALUE)
-            frame->pts = av_rescale_q(frame->pts, frame_tb, ost->enc->time_base);
-        else
-            frame->pts = ost->next_pts;
+        AVRational enc_tb = ost->enc->time_base;
+        int64_t pts = source_pts == AV_NOPTS_VALUE ? ost->next_pts :
+                      av_rescale_q(source_pts, frame_tb, enc_tb);
+        if (ost->auto_video_clock && ost->frames_sent && pts < ost->next_pts) {
+            /* FFmpeg clips an overlapping VFR frame to the next free tick.
+             * Do not silently discard pictures if this clock is too coarse. */
+            if (pts < ost->next_pts - 1) {
+                snprintf(err, err_cap, "video PTS cannot fit the encoder clock. "
+                         "Use enc_time_base=filter and fps_mode=passthrough");
+                return AVERROR(EINVAL);
+            }
+            pts = ost->next_pts;
+            int64_t end = av_rescale_q(av_sat_add64(source_pts, source_duration), frame_tb, enc_tb);
+            frame->duration = end > pts ? end - pts : 0;
+        } else if (ost->media == AVMEDIA_TYPE_VIDEO &&
+                   (ost->enc->flags & AV_CODEC_FLAG_FRAME_DURATION) && source_duration > 0) {
+            frame->duration = av_rescale_q(source_duration, frame_tb, enc_tb);
+        }
+        frame->pts = pts;
         if (ost->media == AVMEDIA_TYPE_VIDEO)
-            ost->next_pts = frame->pts + 1;
+            ost->next_pts = av_sat_add64(frame->pts, 1);
         else
             ost->next_pts = frame->pts + frame->nb_samples;
         ost->frames_sent++;
@@ -696,8 +715,15 @@ static int encode_and_mux(out_state_t *os, out_stream_t *ost, AVFrame *frame,
     if (os->skip_mux || !ost->enc)
         return 0;
 
+    /* Decoded picture types describe the source GOP. Passing them to a
+     * different encoder can force every picture to be intra and prevent
+     * B-frame reordering. Other outputs still need the original frame. */
+    enum AVPictureType source_type = frame ? frame->pict_type : AV_PICTURE_TYPE_NONE;
+    if (frame && ost->media == AVMEDIA_TYPE_VIDEO)
+        frame->pict_type = AV_PICTURE_TYPE_NONE;
     int ret = avcodec_send_frame(ost->enc, frame);
     if (frame) {
+        frame->pict_type = source_type;
         frame->pts = source_pts;
         frame->duration = source_duration;
     }
@@ -764,6 +790,48 @@ static int set_encoder_options(AVCodecContext *ctx, const ffj_val *s, char *err,
     return apply_json_options(ffj_get(s, "options"), "encoder", ctx, NULL, 1, err, err_cap);
 }
 
+/* The filter link clock describes its PTS units. FFmpeg's default encoder
+ * clock is one tick per output frame when the sink advertises a rate.
+ * Graph and DSL edits explicitly request the link clock to retain VFR PTS. */
+static int video_encoder_clock(AVCodecContext *ctx, const ffj_val *s, AVFilterContext *sink,
+                               const AVStream *src, char *err, size_t cap)
+{
+    const ffj_val *mode = ffj_get(s, "fps_mode");
+    if (mode && strcmp(ffj_str(mode, ""), "passthrough") && strcmp(ffj_str(mode, ""), "auto")) {
+        snprintf(err, cap, "native fps_mode requires passthrough or auto. Use the CLI for frame scheduling");
+        return AVERROR(ENOSYS);
+    }
+    const ffj_val *setting = ffj_get(s, "enc_time_base");
+    const char *clock = ffj_str(setting, "");
+    if (setting && ffj_get(ffj_get(s, "options"), "time_base")) {
+        snprintf(err, cap, "conflicting enc_time_base and encoder option 'time_base'");
+        return AVERROR(EINVAL);
+    }
+    if (!strcmp(clock, "filter"))
+        return 0;
+    if (!strcmp(clock, "demux")) {
+        if (ctx && !src) {
+            snprintf(err, cap, "enc_time_base=demux requires a single video input clock");
+            return AVERROR(EINVAL);
+        }
+        if (ctx)
+            ctx->time_base = src->time_base;
+        return 0;
+    }
+    AVRational tb = {0, 1};
+    if (setting && (av_parse_ratio(&tb, clock, INT_MAX, 0, NULL) < 0 || tb.num < 0 || tb.den <= 0)) {
+        snprintf(err, cap, "invalid video enc_time_base");
+        return AVERROR(EINVAL);
+    }
+    if (!ctx)
+        return 0; /* Offline validation cannot resolve the default clock. */
+    if (tb.num)
+        ctx->time_base = tb;
+    else if (sink && ctx->framerate.num > 0)
+        ctx->time_base = av_inv_q(ctx->framerate);
+    return 0;
+}
+
 static int open_encoder_for_stream(out_state_t *os, out_stream_t *ost,
                                    AVFilterContext *sink_ctx, const AVCodecContext *src_dec,
                                    const AVStream *src_st, char *err, size_t err_cap)
@@ -812,7 +880,9 @@ static int open_encoder_for_stream(out_state_t *os, out_stream_t *ost,
             ctx->sample_aspect_ratio = av_buffersink_get_sample_aspect_ratio(sink_ctx);
             ctx->pix_fmt = (enum AVPixelFormat)av_buffersink_get_format(sink_ctx);
             AVRational fr = av_buffersink_get_frame_rate(sink_ctx);
-            ctx->framerate = (fr.num > 0 && fr.den > 0) ? fr : (AVRational){25, 1};
+            /* setpts can deliberately clear the rate. A fabricated 25 fps
+             * here would also advertise false packet durations to the muxer. */
+            ctx->framerate = (fr.num > 0 && fr.den > 0) ? fr : (AVRational){0, 1};
             ctx->time_base = av_buffersink_get_time_base(sink_ctx);
         } else {
             ctx->width = src_dec->width;
@@ -823,6 +893,11 @@ static int open_encoder_for_stream(out_state_t *os, out_stream_t *ost,
                                    : (AVRational){25, 1};
             ctx->framerate = (fr.num > 0 && fr.den > 0) ? fr : (AVRational){25, 1};
             ctx->time_base = src_st ? src_st->time_base : av_inv_q(ctx->framerate);
+        }
+        int ret = video_encoder_clock(ctx, s, sink_ctx, src_st, err, err_cap);
+        if (ret < 0) {
+            avcodec_free_context(&ctx);
+            return ret;
         }
         /* Preserve the last packet duration, including for variable-rate inputs. */
         ctx->flags |= AV_CODEC_FLAG_FRAME_DURATION;
@@ -892,6 +967,12 @@ static int open_encoder_for_stream(out_state_t *os, out_stream_t *ost,
         return AVERROR(ENOMEM);
     }
     ost->ost->time_base = ctx->time_base;
+    ost->auto_video_clock = sink_ctx && ost->media == AVMEDIA_TYPE_VIDEO &&
+        (os->fmt->oformat->flags & AVFMT_VARIABLE_FPS) &&
+        !(os->fmt->oformat->flags & AVFMT_NOTIMESTAMPS) &&
+        !strcmp(ffj_str(ffj_get(s, "fps_mode"), "auto"), "auto") &&
+        !ffj_get(s, "enc_time_base") && !ffj_get(sopts, "time_base") &&
+        ctx->framerate.num > 0;
     if (ost->media == AVMEDIA_TYPE_VIDEO)
         ost->ost->avg_frame_rate = ctx->framerate;
     ret = avcodec_parameters_from_context(ost->ost->codecpar, ctx);
@@ -1000,6 +1081,8 @@ ffir_status ffir_check_output_options(const ffj_val *o, char *err, size_t cap)
     for (size_t i = 0; i < streams->u.arr.len; i++) {
         const ffj_val *s = streams->u.arr.items[i];
         const char *name = ffj_str(ffj_get(s, "codec"), def);
+        if (video_encoder_clock(NULL, s, NULL, NULL, err, cap) < 0)
+            return FFIR_ERR_UNSUPPORTED;
         out_stream_t probe = {.ir_stream = s};
         if (open_bsfs(&probe, NULL, err, cap) < 0)
             return FFIR_ERR_LIBAV;
@@ -1311,6 +1394,11 @@ static int drain_graph_sinks(graph_state_t *gs, out_state_t *outs, const ffir_ru
                 out_state_t *os = &outs[go->out_idx];
                 out_stream_t *ost = &os->streams[go->out_stream_idx];
                 AVRational tb = av_buffersink_get_time_base(go->sink_ctx);
+                if (go->media == AVMEDIA_TYPE_VIDEO && !filt->duration) {
+                    AVRational rate = av_buffersink_get_frame_rate(go->sink_ctx);
+                    if (rate.num > 0 && rate.den > 0)
+                        filt->duration = av_rescale_q(1, av_inv_q(rate), tb);
+                }
                 ret = encode_and_mux(os, ost, filt, tb, opts, total_frames, t0, err, err_cap);
             }
             av_frame_unref(filt);
@@ -1732,8 +1820,13 @@ static ffir_receipt run_pipeline(const ffir_pipeline *p, const ffir_run_opts *op
                     go->out_idx = out_idx;
                     go->out_stream_idx = stream_idx;
 
+                    const AVStream *src_st = NULL;
+                    if (graphs[g_idx].n_ins == 1 && graphs[g_idx].ins[0].media == go->media) {
+                        const graph_in_t *gi = &graphs[g_idx].ins[0];
+                        src_st = ins[gi->in_idx].fmt->streams[gi->in_stream_idx];
+                    }
                     ret = open_encoder_for_stream(os, ost, go->sink_ctx,
-                                                  NULL, NULL, err, sizeof(err));
+                                                  NULL, src_st, err, sizeof(err));
                     if (ret < 0) {
                         rec.status = FFIR_ERR_LIBAV;
                         goto cleanup;

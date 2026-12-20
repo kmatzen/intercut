@@ -1335,6 +1335,15 @@ ffir_status ffir_to_argv(const ffir_pipeline *p, ffir_argv *out, char *err, size
                         argv_push(out, &cap, tmp);
                         argv_push(out, &cap, pf);
                     }
+                    const char *timing[] = {"enc_time_base", "fps_mode"};
+                    for (size_t k = 0; k < sizeof(timing) / sizeof(*timing); k++) {
+                        const char *value = ffj_str(ffj_get(s, timing[k]), NULL);
+                        if (value) {
+                            snprintf(tmp, sizeof(tmp), "-%s%s", timing[k], sfx);
+                            argv_push(out, &cap, tmp);
+                            argv_push(out, &cap, value);
+                        }
+                    }
                     const ffj_val *rc = ffj_get(s, "rc");
                     if (rc && rc->type == FFJ_OBJECT) {
                         const ffj_val *crf = ffj_get(rc, "crf");

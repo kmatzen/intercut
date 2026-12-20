@@ -100,7 +100,7 @@ class _OutputSpec:
 
 def _has_output_timing(output: _OutputSpec, entry: dict[str, Any]) -> bool:
     """Avoid conflicting with a caller-selected output clock or frame rate."""
-    timing = {"r", "fpsmax", "fps_mode", "vsync", "enc_time_base"}
+    timing = {"r", "fpsmax", "fps_mode", "vsync", "enc_time_base", "time_base"}
     keys = [*output.options, *(entry.get("options") or {})]
     keys.extend(token[1:] for token in output.raw if token.startswith("-"))
     return any(key.partition(":")[0] in timing for key in keys)
@@ -925,6 +925,14 @@ class Graph:
                 for key in ("codec", "pix_fmt", "rc", "options", "bitstream_filters", "frames"):
                     if key in entry and entry[key] is not None:
                         st_ir[key] = entry[key]
+                # These control the stream clock, outside the codec's AVOptions.
+                if st.media == "video" and st_ir.get("options"):
+                    options = dict(st_ir.pop("options"))
+                    for key in ("enc_time_base", "fps_mode"):
+                        if key in options:
+                            st_ir[key] = options.pop(key)
+                    if options:
+                        st_ir["options"] = options
                 # A guessed frame rate can round even a single hflip's last
                 # timestamp. Use the actual filter clock, including after fps
                 # and setpts. Direct maps and explicit CLI rate options keep

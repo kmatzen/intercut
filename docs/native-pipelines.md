@@ -17,6 +17,34 @@ options and makes synchronization decisions. Use the CLI backend for raw
 arguments, automatic two-pass encoding, or edits that depend on those
 defaults. The C library never starts the executable as a fallback.
 
+## Video timing
+
+Filtered video has two clocks. The final filter supplies timestamps in
+its own time base. The encoder needs a time base for storing them.
+For filtered video without an explicit encoder clock, Intercut follows
+FFmpeg's default of one tick per output frame when a rate is known.
+If a filter such as `setpts` clears the rate, the encoder keeps the
+filter time base. Intercut leaves the rate unspecified in that case.
+
+For irregular video, use `enc_time_base: "filter"` and
+`fps_mode: "passthrough"` on the video stream. [Graph and DSL
+edits](sync.md#preserve-irregular-timestamps-through-a-filter) request
+these settings by default for supported filtered tracks. Two frames
+at 208 ms and 220 ms can round to the same tick at 24 fps. The filter
+clock preserves both times if the container can represent them.
+
+The native encoder also accepts a positive rational time base such as
+`1:90000`, or `demux` when the graph has one input stream. For a
+variable-rate muxer and the default frame clock, a frame that rounds
+to the preceding tick moves to the next available tick. If it falls
+further behind, encoding fails. Use the CLI for scheduling that needs
+to drop or duplicate frames. Direct maps keep their input clock by
+default. Stream copy preserves packet ordering.
+
+On re-encode the encoder selects its own picture types. B-frames can
+produce out-of-order packet PTS and negative initial DTS. Check both
+against a reference when validating a saved output.
+
 ## Audio timing
 
 The decoder keeps a sample clock for each audio stream. Matroska can use
@@ -116,16 +144,15 @@ On Debian with FFmpeg 7.1.5 the results were as follows.
 
 | Input | Cases run | Identical decoded media | All measured fields matched |
 | --- | ---: | ---: | ---: |
-| Matroska video | 40 | 40 | 36 |
+| Matroska video | 40 | 40 | 40 |
 | Matroska audio | 24 | 24 | 24 |
-| NUT video | 40 | 40 | 37 |
+| NUT video | 40 | 40 | 40 |
 | NUT audio | 24 | 24 | 24 |
 
-All 128 comparisons matched decoded bytes. The sample clock resolved
-all six previous Matroska audio differences, including the sample
-mismatches for `afade` and `atrim`. For video, the Matroska `tpad` case
-differed in PTS and DTS. With both inputs, `setpts`, `tile` and
-`framerate` differed only in reported packet durations.
+All 128 comparisons matched decoded bytes and packet timing. This
+includes the audio samples at the boundaries of `afade` and `atrim`,
+the PTS and DTS of frames added by `tpad`, and packet durations
+after `setpts`, `tile` and `framerate`.
 
 The probe prints each discrepancy and exits nonzero if a case fails to
 run. A successful exit alone says nothing about timing parity.
@@ -135,6 +162,9 @@ registered 555 filters on that machine. This experiment makes no estimate
 for the remaining filters, hardware paths or arbitrary combinations.
 The [conformance suite](../tools/check_c_backend.py) separately tests a
 multi-input montage, simultaneous outputs and stream copy.
+The [video tests](../tests/test_native_video_clock.py) compare default
+and explicit clocks. The [filter clock tests](../tests/test_filter_clock.py)
+cover irregular input timestamps and B-frame reordering on both backends.
 The [audio tests](../tests/test_native_audio_clock.py) exercise AAC
 priming, nonzero offsets, gaps and multiple output routes. The
 [mapping tests](../tests/test_native_mapping.py) compare ordered codecs

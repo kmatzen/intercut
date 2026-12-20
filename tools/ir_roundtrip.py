@@ -902,7 +902,7 @@ def parse(argv: list[str]) -> tuple[dict, list[str]]:
             elif base in {
                 "-pix_fmt", "-g", "-gop", "-keyint_min", "-crf", "-preset", "-tune",
                 "-x264-params", "-x265-params", "-svtav1-params", "-sc_threshold", "-fps_mode",
-                "-r", "-fpsmax", "-aspect", "-cq", "-row-mt", "-deadline", "-cpu-used",
+                "-r", "-fpsmax", "-enc_time_base", "-aspect", "-cq", "-row-mt", "-deadline", "-cpu-used",
             }:
                 media = "video"
 
@@ -1050,7 +1050,9 @@ def parse(argv: list[str]) -> tuple[dict, list[str]]:
                 )
         elif seen_input and i + 1 < len(argv) and (
             base == "-pix_fmt"
-            or (base == "-enc_time_base" and argv[i + 1] in ("filter", "demux"))
+            or (base == "-enc_time_base" and (
+                argv[i + 1] in ("filter", "demux") or re.fullmatch(r"\d+:\d+", argv[i + 1])
+            ))
             or (base == "-fps_mode" and argv[i + 1] == "passthrough")
         ):
             # CLI stream properties are not encoder-private AVOptions.
