@@ -1,9 +1,17 @@
 # Intercut
 
-**Intercut turns FFmpeg pipelines into typed, reusable plans you can
-validate before rendering.** It keeps the API small by reading
-[option names, types and ranges](ir/README.md#option-types-from-the-local-build)
-directly from the codecs and filters in your installed FFmpeg build.
+**Write complex FFmpeg graphs as readable programs.** FFmpeg can scale a
+camera feed, composite it over a screen recording and keep both in sync in
+one pass. In a long `-filter_complex` string, the edit can be hard to see
+among stream labels, quoting rules and timing flags.
+
+Intercut gives each step a name. Write the graph in the **`.ff` edit
+language** or build it in **Python**. Both produce a typed plan you can
+inspect, validate against your installed FFmpeg and run.
+
+With a short syntax reference, two frontier models got **59/60 edits
+right on the first try with `.ff` and 45/60 with raw FFmpeg** in our
+[six-task study](#how-coding-agents-performed).
 
 [Install & quick start](#install--quick-start) · [Preview an edit](#preview-an-edit) · [Examples](examples/README.md)
 
@@ -11,25 +19,89 @@ directly from the codecs and filters in your installed FFmpeg build.
 
 ![Python, .ff and FFmpeg commands produce one JSON pipeline. Validate it locally, then run it with the FFmpeg CLI or native C backend.](docs/images/pipeline.svg)
 
-1. **Build a plan.** Start with [Python](docs/python.md), a [`.ff` program](docs/dsl.md)
-   or an [existing FFmpeg command](docs/cli.md#from-a-command-to-a-verified-video).
-   All three produce a [JSON plan](ir/README.md) you can review, diff and replay.
-2. **Check before encoding.** Catch unavailable encoders and invalid filter
-   options. Add `--probe-inputs` to check stream selections and seek bounds
-   against the actual media.
-3. **Run the plan.** Intercut uses the FFmpeg CLI by default and manages
-   multiple passes, progress and receipts. Supported graphs can also run
-   through the [native C backend](ir/README.md#native-execution).
-   Use [`intercut verify`](docs/sync.md#check-a-saved-video) to check the saved file.
+### One graph, two ways to write it
 
-Try the [five-second montage](examples/montage.ff) from a source checkout
-with libx264 and AAC available. These commands check the edit and print the
-FFmpeg command without opening the clips or rendering a frame.
+Put a 30 fps camera feed in the bottom-right corner of a 24 fps screen
+recording. The screen sets the output timestamps, even when the camera
+has more frames. Save this [`.ff` program](docs/dsl.md) as `inset.ff`.
+
+```ff
+screen = open("clip.mp4")
+camera = open("camera.mp4")
+inset = camera.v |> scale(96, -2)
+picture = overlay(screen.v, inset, x: "W-w-8", y: "H-h-8", sync: "primary")
+picture -> "mix.mkv" { codec("ffv1", media: "video") }
+```
+
+The same graph in [Python](docs/python.md) lets you choose the inputs,
+layout and output settings in application code.
+
+```python
+import intercut as ff
+
+graph = ff.Graph()
+screen = graph.input("clip.mp4")
+camera = graph.input("camera.mp4")
+inset = camera.video.scale(96, -2)
+picture = screen.video.overlay(inset, x="W-w-8", y="H-h-8", sync="primary")
+graph.output("mix.mkv", video=picture, video_codec="ffv1")
+job = graph.to_pipeline()
+print(job.to_shell())
+```
+
+<details>
+<summary>See the FFmpeg command both versions generate</summary>
 
 ```sh
-intercut check examples/montage.ff
-intercut compile examples/montage.ff
+ffmpeg -i clip.mp4 -i camera.mp4 \
+  -filter_complex '[1:v:0]scale=96:-2[p0];[0:v:0][p0]overlay=x=W-w-8:y=H-h-8:ts_sync_mode=default[p1];[0:v:0][p1]blend=all_opacity=0:repeatlast=0:eof_action=pass[vout0]' \
+  -map '[vout0]' -c:v ffv1 -enc_time_base:v filter -fps_mode:v passthrough mix.mkv
 ```
+
+The final filter keeps the [screen's clock](docs/sync.md) through the last
+frame. The output is a silent, lossless FFV1 video. You can also
+[import an existing command](docs/cli.md#from-a-command-to-a-verified-video).
+
+</details>
+
+Intercut reads option names, types and ranges from your FFmpeg build.
+Check the input streams and inspect the command before writing any media.
+
+```sh
+intercut check inset.ff --probe-inputs
+intercut compile inset.ff
+intercut run inset.ff --no-overwrite
+```
+
+Save the [plan as JSON](ir/README.md) for review or replay. Intercut runs
+FFmpeg by default and manages multiple passes, progress and receipts.
+Supported graphs can also use the [native C backend](ir/README.md#native-execution).
+Check the result with [`intercut verify`](docs/sync.md#check-a-saved-video).
+
+### How coding agents performed
+
+We tested GPT-6.3 Astra and GPT-6 Luna on six editing tasks, including
+a mixed-rate overlay and a two-shot montage. Each model tried each task
+five times per condition. The grader checked decoded frames, timestamps
+and audio on two sets of clips.
+
+| First attempts that passed | Intercut `.ff` | Raw FFmpeg |
+| --- | ---: | ---: |
+| Short syntax reference for each tool | **59/60** | 45/60 |
+| No reference | 0/60 | **42/60** |
+
+The reference mattered. Give your agent a [syntax example](docs/dsl.md)
+when asking it to write an edit. The [full results and methodology](https://github.com/kmatzen/intercut/blob/main/benchmarks/agents/first-attempts.md)
+cover the development build, repeated trials and the effect of one repair.
+
+### When you need the pixels
+
+[Decode asynchronously](docs/async-video.md) with bounded prefetch while
+your Python code processes the previous frame. Use NumPy views on the CPU
+or [CUDA DLPack](docs/video.md#cuda-dlpack) to pass frames to CuPy or
+PyTorch without routing the pixels through host memory. In Node and
+browsers, [decode in a worker](wasm/README.md#asynchronous-frame-inspection)
+and get RGB bytes with presentation timestamps.
 
 ## Install & quick start
 
