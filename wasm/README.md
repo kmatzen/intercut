@@ -1,10 +1,17 @@
 # Intercut for JavaScript and TypeScript
 
-**Read video frames and their presentation timestamps in Node or a browser.**
-Intercut runs FFmpeg locally through WebAssembly. Give it a clip and a
-frame number to get the RGB pixels, dimensions and source timing. You can
-build a thumbnail picker, scrub through a video or generate a contact sheet
-without uploading footage or installing a system copy of FFmpeg.
+**Intercut makes complex FFmpeg graphs readable.** A single `-filter_complex`
+string can scale a camera feed, place it over a screen recording and control
+which timestamps survive. Tracking the labels and timing flags gets tricky
+as the graph grows. With [Intercut](https://github.com/kmatzen/intercut), write
+the edit as a **`.ff` program** or build the same graph in **Python**.
+
+**This npm package decodes the results locally in Node or a browser** with
+FFmpeg compiled to WebAssembly. Give it a clip and a
+frame number to get RGB pixels, dimensions and the presentation timestamp.
+Build a thumbnail picker, scrubber or contact sheet without uploading
+footage or installing FFmpeg. Decoding can run in a worker so the UI stays
+responsive.
 
 ![The Sun, TESS and Earth at frames 24, 60 and 96 of a five-second NASA montage](https://raw.githubusercontent.com/kmatzen/intercut/main/docs/images/shots.webp)
 
@@ -58,9 +65,34 @@ See the [contact sheet example](https://github.com/kmatzen/intercut/blob/main/ex
   complete clip must fit in memory. This build has no audio, network protocols
   or general FFmpeg filter graph support.
 
-This is the frame API of [Intercut](https://github.com/kmatzen/intercut).
-For multi-input edits, audio mixing and full FFmpeg pipelines, see
-[Intercut for Python](https://pypi.org/project/intercut/).
+## How frames fit into an Intercut pipeline
+
+Suppose your app previews a screen recording with a camera inset. On the
+backend, the [`.ff` language](https://github.com/kmatzen/intercut/blob/main/docs/dsl.md)
+names the streams and makes the timing decision explicit.
+
+```ff
+screen = open("clip.mp4")
+camera = open("camera.mp4")
+inset = camera.v |> scale(96, -2)
+picture = overlay(screen.v, inset, x: "W-w-8", y: "H-h-8", sync: "primary")
+picture -> "mix.mkv" { codec("ffv1", media: "video") }
+```
+
+The screen supplies the timestamps, even with a different camera frame
+rate. Render this program with the [Python package](https://pypi.org/project/intercut/)
+or construct the graph in Python. In JavaScript, run `node frame.mjs mix.mkv 0`
+to inspect the first frame. Graph compilation runs outside this npm package.
+
+In a [six-task study of the development build](https://github.com/kmatzen/intercut/blob/main/benchmarks/agents/first-attempts.md),
+GPT-6.3 Astra and GPT-6 Luna got **59/60 first attempts right with `.ff`
+and 45/60 with raw FFmpeg** when each tool had a short syntax reference.
+Without a reference the scores were 0/60 and 42/60 respectively. The grader
+checked decoded media and timing over repeated trials of the same tasks.
+
+The Python SDK also supports [asynchronous decoding](https://github.com/kmatzen/intercut/blob/main/docs/async-video.md),
+NumPy views and [CUDA DLPack](https://github.com/kmatzen/intercut/blob/main/docs/video.md#cuda-dlpack)
+for CuPy and PyTorch. The JavaScript reader returns CPU-accessible RGB bytes.
 
 ## Inspect a frame in a browser
 

@@ -964,7 +964,7 @@ class Graph:
             "ir_version": "1.0.0",
             "generator": {
                 "name": "intercut",
-                "version": "0.4.1",
+                "version": "0.4.2",
                 "source": "Graph",
             },
             "inputs": list(self._inputs),

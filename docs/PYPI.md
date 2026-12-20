@@ -1,12 +1,16 @@
 # Intercut for Python
 
-**Build an FFmpeg pipeline in Python and check it before rendering.**
-Intercut reads codec and filter options from your installed FFmpeg build.
-You can catch an unavailable encoder or a missing audio track, inspect the
-generated command and save the same plan as JSON for another run.
+**Build sophisticated FFmpeg graphs without assembling a long filter string.**
+FFmpeg can resize a camera feed, overlay it on a screen recording and
+preserve the screen's timing in a single render. Tracking which input,
+filter label and timestamp flag belong together gets harder as the graph
+grows.
 
-Use a pipeline to render files, or read individual frames with their
-presentation timestamps when you need the pixels.
+With Intercut, write the edit in the **`.ff` language** or build it with
+**Python objects**. Both produce a typed plan. Inspect the generated
+command, check the options against your installed FFmpeg and run it from
+Python. For frame processing, decode asynchronously and work with NumPy
+arrays or CUDA tensors.
 
 ![Eight frames from a NASA montage showing the Sun, TESS and Earth in presentation order](https://raw.githubusercontent.com/kmatzen/intercut/main/docs/images/storyboard.png)
 
@@ -28,74 +32,101 @@ In a virtual environment, run
 python -m pip install intercut
 ```
 
-## Make a thumbnail
+For a single thumbnail, use `import intercut as ff` and call
+`ff.thumbnail("clip.mp4", "poster.png", at=1, width=320)`. It returns a
+plan with the same checks and execution methods as a larger graph.
 
-Start with a local video named `clip.mp4` longer than one second and a fresh
-output path. This example takes a frame at one second and scales it to 320
-pixels wide while preserving the aspect ratio.
+## One edit, two ways to build it
+
+Overlay a 30 fps camera feed on a 24 fps screen recording. Name each step
+in Intercut's [`.ff` language](https://github.com/kmatzen/intercut/blob/main/docs/dsl.md).
+The `primary` setting keeps one output frame per screen timestamp.
 
 ```python
 import intercut as ff
 
-job = ff.thumbnail("clip.mp4", "poster.png", at=1, width=320)
-job.check(probe_inputs=True)
+job = ff.from_dsl("""
+screen = open("clip.mp4")
+camera = open("camera.mp4")
+inset = camera.v |> scale(96, -2)
+picture = overlay(screen.v, inset, x: "W-w-8", y: "H-h-8", sync: "primary")
+picture -> "mix.mkv" { codec("ffv1", media: "video") }
+""")
 print(job.to_shell())
+```
 
+You can also save the text as `inset.ff` and load it with
+`ff.from_file("inset.ff")`. If your application chooses the clips or builds
+the layout dynamically, construct the same graph directly in Python.
+
+```python
+import intercut as ff
+
+graph = ff.Graph()
+screen = graph.input("clip.mp4")
+camera = graph.input("camera.mp4")
+inset = camera.video.scale(96, -2)
+picture = screen.video.overlay(inset, x="W-w-8", y="H-h-8", sync="primary")
+graph.output("mix.mkv", video=picture, video_codec="ffv1")
+job = graph.to_pipeline()
+print(job.to_shell())
+```
+
+With both files present, run either plan to make a silent, lossless video.
+Only `run()` writes media. Use a fresh output path for each render.
+
+```python
+job.check(probe_inputs=True)
 receipt = job.run(overwrite=False, raise_on_error=True)
 print(receipt.files)
 ```
 
-Only `run()` writes the image. The check inspects your input and validates
-the plan against local FFmpeg capabilities. To handle failures in code, use
-`job.check(probe_inputs=True, raise_on_error=False)` and inspect the returned
-report's `diagnostics`.
+Save the plan with `job.to_json()`. Load trusted plans with `ff.from_json()`.
+In an asyncio service, use `await job.run_async(overwrite=False)` to keep the
+event loop responsive. See [progress and cancellation](https://github.com/kmatzen/intercut/blob/main/docs/async.md#run-one-pipeline).
 
-## Reuse a plan with asyncio
+## Writing edits with a coding agent
 
-For a service that needs to stay responsive during an encode, await
-`run_async()`. Here the producer saves a smaller, silent H.264 preview job
-and the worker loads it. This example requires the libx264 encoder.
+In a [six-task study of the development build](https://github.com/kmatzen/intercut/blob/main/benchmarks/agents/first-attempts.md),
+GPT-6.3 Astra and GPT-6 Luna passed **59/60 first attempts with `.ff`
+and 45/60 with raw FFmpeg** when given a short syntax reference for each.
+The grader checked decoded media and timing on two sets of clips.
+Without a reference, the scores were 0/60 and 42/60 respectively.
+These are repeated trials on the same six tasks. Include a
+[syntax example](https://github.com/kmatzen/intercut/blob/main/docs/dsl.md)
+when asking a model to write an edit.
+
+## Decode frames while you process them
+
+`AsyncVideoReader` uses a decoder thread and a bounded queue. While your
+coroutine works on one frame, the reader can prepare the next. This
+example prints presentation times and copies pixels into packed RGB bytes.
 
 ```python
 import asyncio
-from pathlib import Path
 import intercut as ff
 
-job = ff.transcode("clip.mp4", "preview.mp4", scale=(640, -2), audio_codec=None)
-plan = Path("preview.json")
-plan.write_text(job.to_json(), encoding="utf-8")
+async def inspect(path):
+    async with ff.AsyncVideoReader(path, prefetch=2) as video:
+        async for frame in video:
+            rgb = frame.to_bytes("rgb24")
+            print(frame.index, frame.timestamp, len(rgb))
 
-async def render(path):
-    pipeline = ff.from_json(path)
-    return await pipeline.run_async(
-        probe_inputs=True, overwrite=False, raise_on_error=True
-    )
-
-receipt = asyncio.run(render(plan))
-print(receipt.files)
+asyncio.run(inspect("clip.mp4"))
 ```
 
-Load only trusted plans. Relative paths here assume the worker runs in the
-same directory. See [progress and cancellation](https://github.com/kmatzen/intercut/blob/main/docs/async.md#run-one-pipeline)
-and the [FastAPI example](https://github.com/kmatzen/intercut/tree/main/examples/render_api).
+`frame.timestamp` gives seconds as a `Fraction`, or `None` when unknown.
+Use `ff.VideoReader` for random access by presentation index.
 
-## Read a frame and its timestamp
-
-```python
-import intercut as ff
-
-with ff.VideoReader("clip.mp4") as video:
-    frame = video[0]
-    print(frame.width, frame.height, frame.timestamp)
-    rgb = frame.to_bytes("rgb24")
-```
-
-Indices start at zero in presentation order. `frame.timestamp` gives the
-presentation time in seconds as a `Fraction`, or `None` when unknown.
-This works with variable frame rates without guessing a time from the
-frame number. For NumPy arrays, install `python -m pip install 'intercut[frames]'`
-and use `frame.numpy()`.
+- **NumPy** users can install `python -m pip install 'intercut[frames]'`
+  and call `frame.numpy()` for a read-only CPU array.
+- **CUDA** users can decode with `device="cuda"` and pass a frame to
+  `cupy.from_dlpack(frame)` or `torch.from_dlpack(frame)`. The copy stays
+  on the GPU. [CUDA export](https://github.com/kmatzen/intercut/blob/main/docs/video.md#cuda-dlpack)
+  needs compatible hardware, an NVDEC-enabled FFmpeg build and CuPy,
+  including when PyTorch consumes the result.
 
 [Python pipelines and multiple outputs](https://github.com/kmatzen/intercut/blob/main/docs/python.md) ·
-[Reading and writing frames](https://github.com/kmatzen/intercut/blob/main/docs/video.md) ·
+[Asynchronous decoding](https://github.com/kmatzen/intercut/blob/main/docs/async-video.md) ·
+[FastAPI example](https://github.com/kmatzen/intercut/tree/main/examples/render_api) ·
 [License and FFmpeg dependencies](https://github.com/kmatzen/intercut/blob/main/docs/licensing.md)

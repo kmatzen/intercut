@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(ffir_video VERSION 0.4.1 LANGUAGES C)
+project(ffir_video VERSION 0.4.2 LANGUAGES C)
 include(GNUInstallDirs)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(FFIR_AV REQUIRED IMPORTED_TARGET libavformat libavcodec libavutil libswscale)
