@@ -92,8 +92,8 @@ Open `frame.ppm` to compare the two halves. In JavaScript, the first
 
 ## Previewing a picture-in-picture edit
 
-The [picture-in-picture walkthrough](https://github.com/kmatzen/intercut#picture-in-picture)
-uses the CLI or Python to put a 30 fps webcam feed in the lower right
+The [picture-in-picture walkthrough](https://github.com/kmatzen/intercut/blob/main/docs/PYPI.md#picture-in-picture)
+uses Python to put a 30 fps webcam feed in the lower right
 corner of a 24 fps screen recording. The overlay uses `sync: "primary"`
 to keep the screen recording's timestamps. After rendering, run
 `node frame.mjs mix.mkv 0` to inspect the first frame.
