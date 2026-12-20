@@ -1,6 +1,7 @@
 # Intercut for Node and browsers
 
-Install the tarball from the GitHub release with `npm install ./kmatzen-intercut-VERSION.tgz`.
+Install with `npm install @kmatzen/intercut` or use a downloaded GitHub
+release with `npm install ./kmatzen-intercut-VERSION.tgz`.
 Use the default ES module export in Node or map the package name to
 `video.mjs` with a browser import map. Serve `video.wasm` next to the module
 with MIME type `application/wasm`. When bundling, copy the exported

@@ -28,12 +28,26 @@ For the development CLI from main, use
 `brew install --HEAD kmatzen/intercut/intercut` in place of the stable install.
 For `import intercut` in your own Python environment, use pip.
 
+### Python and Node
+
+For Python, install the [FFmpeg prerequisites](#source-checkout) first.
+Then install the CLI in a Python virtual environment or the WebAssembly
+package in an npm project.
+
+```sh
+python -m pip install intercut
+intercut doctor --json
+npm install @kmatzen/intercut
+```
+
+The [Python package](https://pypi.org/project/intercut/) includes the CLI.
+The [npm package](https://www.npmjs.com/package/@kmatzen/intercut) provides
+[WebAssembly video sessions for Node, browsers and workers](wasm/README.md).
+
 ### Source checkout
 
-Use the checkout for the examples or install from
-[GitHub Releases](docs/releases.md#install-from-github-releases).
-Python and the CLI ship as `intercut`.
-The [Node and browser package](wasm/README.md) is `@kmatzen/intercut`.
+Use the checkout for the examples. You can also install the tested
+artifacts directly from [GitHub Releases](docs/releases.md#install-from-github-releases).
 
 You need Python 3.10+, FFmpeg 7+ with `ffmpeg` and `ffprobe` on your path,
 a C11 compiler, pkg-config and the matching FFmpeg development libraries.
@@ -195,8 +209,9 @@ waveforms above with `--previews` and the [NASA clips](docs/space.md).
 ## CI and releases
 
 [GitHub Actions](https://github.com/kmatzen/intercut/actions/workflows/ci.yml)
-builds the Python packages, tests native code and Python on Linux and macOS
-and checks WebAssembly in Node and Chrome. The [verification guide](docs/verification.md)
+builds the Python packages, installs the source archive with Homebrew,
+tests native code and Python on Linux and macOS and checks WebAssembly
+in Node and Chrome. The [verification guide](docs/verification.md)
 covers local tests, build-specific snapshots and parity checks. Stable tags
 publish tested artifacts to GitHub Releases. Follow the
 [release guide](docs/releases.md) for registry publishing and upgrades.
