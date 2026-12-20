@@ -1,21 +1,21 @@
 # Intercut for Python
 
-**Build sophisticated FFmpeg graphs without assembling a long filter string.**
-FFmpeg can resize a camera feed, overlay it on a screen recording and
-preserve the screen's timing in a single render. Tracking which input,
-filter label and timestamp flag belong together gets harder as the graph
-grows.
+Intercut lets you build and run FFmpeg filter graphs from Python. You can
+write a graph as a short `.ff` program or put it together with Python
+objects. Either way, you get a `Pipeline` that you can check against your
+installed FFmpeg before you run it.
 
-With Intercut, write the edit in the **`.ff` language** or build it with
-**Python objects**. Both produce a typed plan. Inspect the generated
-command, check the options against your installed FFmpeg and run it from
-Python. For frame processing, decode asynchronously and work with NumPy
-arrays or CUDA tensors.
+For example, FFmpeg can scale a camera feed and overlay it on a screen
+recording in one pass. If the two videos have different frame rates, it
+can be hard to follow the timing through a long `-filter_complex` string.
+In the example below, you choose which timestamps to keep where you
+connect the two streams.
+
+You can also read frames directly. The [storyboard](https://github.com/kmatzen/intercut/blob/main/examples/use_cases.py)
+below uses `VideoReader` and NumPy to sample eight frames from a
+[NASA montage](https://github.com/kmatzen/intercut/blob/main/docs/space.md).
 
 ![Eight frames from a NASA montage showing the Sun, TESS and Earth in presentation order](https://raw.githubusercontent.com/kmatzen/intercut/main/docs/images/storyboard.png)
-
-The [Python storyboard example](https://github.com/kmatzen/intercut/blob/main/examples/use_cases.py)
-samples eight frames from a [public-domain NASA montage](https://github.com/kmatzen/intercut/blob/main/docs/space.md).
 
 ## Install
 
@@ -26,21 +26,19 @@ compiler and pkg-config. It builds a small local probe on first use.
 - On macOS, install the Xcode command line tools and run `brew install ffmpeg pkgconf`.
 - On Debian 13, run `sudo apt install python3-venv build-essential pkg-config ffmpeg libavdevice-dev`.
 
-In a virtual environment, run
+Install Intercut in a virtual environment.
 
 ```sh
 python -m pip install intercut
 ```
 
-For a single thumbnail, use `import intercut as ff` and call
-`ff.thumbnail("clip.mp4", "poster.png", at=1, width=320)`. It returns a
-plan with the same checks and execution methods as a larger graph.
+## Picture in picture
 
-## One edit, two ways to build it
-
-Overlay a 30 fps camera feed on a 24 fps screen recording. Name each step
-in Intercut's [`.ff` language](https://github.com/kmatzen/intercut/blob/main/docs/dsl.md).
-The `primary` setting keeps one output frame per screen timestamp.
+Suppose `clip.mp4` is a 24 fps screen recording and `camera.mp4` is a
+30 fps webcam recording. We want the camera view in the lower right,
+eight pixels from the edges. In this [`.ff` program](https://github.com/kmatzen/intercut/blob/main/docs/dsl.md),
+`sync: "primary"` keeps one output frame for each frame of the screen
+recording.
 
 ```python
 import intercut as ff
@@ -55,9 +53,10 @@ picture -> "mix.mkv" { codec("ffv1", media: "video") }
 print(job.to_shell())
 ```
 
-You can also save the text as `inset.ff` and load it with
-`ff.from_file("inset.ff")`. If your application chooses the clips or builds
-the layout dynamically, construct the same graph directly in Python.
+If you keep the program in a file, you can load it with
+`ff.from_file("inset.ff")`. Here's the same example written in Python.
+This form is useful when your application decides which clips to include
+or where to put them.
 
 ```python
 import intercut as ff
@@ -72,8 +71,10 @@ job = graph.to_pipeline()
 print(job.to_shell())
 ```
 
-With both files present, run either plan to make a silent, lossless video.
-Only `run()` writes media. Use a fresh output path for each render.
+Both examples print the same FFmpeg command. To render the video, run
+the following lines after either example. The check looks at the actual
+input streams. The render writes a silent FFV1 video to `mix.mkv` and
+fails if that file already exists.
 
 ```python
 job.check(probe_inputs=True)
@@ -81,26 +82,30 @@ receipt = job.run(overwrite=False, raise_on_error=True)
 print(receipt.files)
 ```
 
-Save the plan with `job.to_json()`. Load trusted plans with `ff.from_json()`.
-In an asyncio service, use `await job.run_async(overwrite=False)` to keep the
-event loop responsive. See [progress and cancellation](https://github.com/kmatzen/intercut/blob/main/docs/async.md#run-one-pipeline).
+You can save the plan with `job.to_json()` and load it later with
+`ff.from_json()`. Only load plans you trust. In an asyncio application,
+`await job.run_async(overwrite=False)` runs the same job while the event
+loop handles other work. See [progress and cancellation](https://github.com/kmatzen/intercut/blob/main/docs/async.md#run-one-pipeline).
 
 ## Writing edits with a coding agent
 
-In a [six-task study of the development build](https://github.com/kmatzen/intercut/blob/main/benchmarks/agents/first-attempts.md),
-GPT-6.3 Astra and GPT-6 Luna passed **59/60 first attempts with `.ff`
-and 45/60 with raw FFmpeg** when given a short syntax reference for each.
-The grader checked decoded media and timing on two sets of clips.
-Without a reference, the scores were 0/60 and 42/60 respectively.
-These are repeated trials on the same six tasks. Include a
-[syntax example](https://github.com/kmatzen/intercut/blob/main/docs/dsl.md)
-when asking a model to write an edit.
+If you ask an agent to write a `.ff` program, give it a short example.
+We [tested this](https://github.com/kmatzen/intercut/blob/main/benchmarks/agents/first-attempts.md)
+with GPT-6.3 Astra and GPT-6 Luna on six editing tasks. With a short
+syntax reference for each tool, 59 of 60 first attempts passed with `.ff`
+and 45 of 60 passed with raw FFmpeg. Without a reference, the models
+passed none of the 60 attempts with `.ff` and 42 with FFmpeg.
 
-## Decode frames while you process them
+Those counts include five runs per task and model on a development build.
+The grader checked the decoded frames, timestamps and audio on two sets
+of clips.
 
-`AsyncVideoReader` uses a decoder thread and a bounded queue. While your
-coroutine works on one frame, the reader can prepare the next. This
-example prints presentation times and copies pixels into packed RGB bytes.
+## Asynchronous decoding
+
+`AsyncVideoReader` decodes frames on a separate thread. While your code
+works on one frame, the reader can prepare the next. This example limits
+prefetching to two frames and prints the presentation time and size of
+each RGB buffer.
 
 ```python
 import asyncio
@@ -118,13 +123,15 @@ asyncio.run(inspect("clip.mp4"))
 `frame.timestamp` gives seconds as a `Fraction`, or `None` when unknown.
 Use `ff.VideoReader` for random access by presentation index.
 
-- **NumPy** users can install `python -m pip install 'intercut[frames]'`
-  and call `frame.numpy()` for a read-only CPU array.
-- **CUDA** users can decode with `device="cuda"` and pass a frame to
-  `cupy.from_dlpack(frame)` or `torch.from_dlpack(frame)`. The copy stays
-  on the GPU. [CUDA export](https://github.com/kmatzen/intercut/blob/main/docs/video.md#cuda-dlpack)
-  needs compatible hardware, an NVDEC-enabled FFmpeg build and CuPy,
-  including when PyTorch consumes the result.
+For a NumPy view of a CPU frame, install `intercut[frames]` and call
+`frame.numpy()`. The array is read-only by default.
+
+If you're running a model on an NVIDIA GPU, you can decode with
+`device="cuda"` and pass frames to `cupy.from_dlpack(frame)` or
+`torch.from_dlpack(frame)`. Intercut copies the pixels on the GPU.
+[CUDA export](https://github.com/kmatzen/intercut/blob/main/docs/video.md#cuda-dlpack)
+requires an NVDEC-enabled FFmpeg build and CuPy, even when you're
+using PyTorch.
 
 [Python pipelines and multiple outputs](https://github.com/kmatzen/intercut/blob/main/docs/python.md) ·
 [Asynchronous decoding](https://github.com/kmatzen/intercut/blob/main/docs/async-video.md) ·
