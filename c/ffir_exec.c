@@ -3,6 +3,7 @@
 #include "ffir_scale.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <math.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -27,9 +28,8 @@
 #include <libavutil/time.h>
 #include <libswscale/swscale.h>
 
-#define MAX_INS 16
-#define MAX_OUTS 8
-#define MAX_STREAMS 32
+#define MAX_GRAPHS 32
+#define MAX_GRAPH_PADS 32
 #define MAX_BSFS 8
 
 typedef struct {
@@ -42,7 +42,6 @@ typedef struct {
     int eof;
     int n_dec;
     AVCodecContext **decs;
-    int *dec_used;
 } input_state_t;
 
 typedef struct {
@@ -64,9 +63,9 @@ typedef struct {
 
 typedef struct {
     AVFilterGraph *graph;
-    graph_in_t ins[MAX_STREAMS];
+    graph_in_t ins[MAX_GRAPH_PADS];
     int n_ins;
-    graph_out_t outs[MAX_STREAMS];
+    graph_out_t outs[MAX_GRAPH_PADS];
     int n_outs;
 } graph_state_t;
 
@@ -99,7 +98,7 @@ typedef struct {
 typedef struct {
     const ffj_val *ir_out;
     AVFormatContext *fmt;
-    out_stream_t streams[MAX_STREAMS];
+    out_stream_t *streams;
     int n_streams;
     int header_written;
     int skip_mux;
@@ -126,15 +125,14 @@ static int64_t parse_bitrate(const char *s)
     return (int64_t)llround(v);
 }
 
-static int resolve_input_stream(const input_state_t *ins, int n_ins, const ffj_val *sel,
+static int resolve_input_stream(const ffir_pipeline *p, const input_state_t *ins, int n_ins,
+                                const ffj_val *sel,
                                 int *out_in, int *out_st)
 {
     if (!sel)
         return -1;
     const char *file = ffj_str(ffj_get(sel, "file"), "in0");
-    int in_idx = 0;
-    if (file[0] == 'i' && file[1] == 'n' && file[2] >= '0' && file[2] <= '9')
-        in_idx = atoi(file + 2);
+    int in_idx = ffir_input_index(p, file);
     if (in_idx < 0 || in_idx >= n_ins)
         return -1;
 
@@ -221,10 +219,8 @@ static int parse_label_selector(const input_state_t *ins, int n_ins, const char 
 
 static int ensure_decoder(input_state_t *in, int st_idx, char *err, size_t err_cap)
 {
-    if (in->decs[st_idx]) {
-        in->dec_used[st_idx] = 1;
+    if (in->decs[st_idx])
         return 0;
-    }
     AVStream *st = in->fmt->streams[st_idx];
     const AVCodec *dec = avcodec_find_decoder(st->codecpar->codec_id);
     if (!dec) {
@@ -251,7 +247,6 @@ static int ensure_decoder(input_state_t *in, int st_idx, char *err, size_t err_c
         return ret;
     }
     in->decs[st_idx] = ctx;
-    in->dec_used[st_idx] = 1;
     return 0;
 }
 
@@ -290,6 +285,8 @@ static int write_mux_packet(out_state_t *os, out_stream_t *ost, AVPacket *pkt,
         }
         if (!tmp)
             tmp = av_packet_alloc();
+        if (!tmp)
+            return AVERROR(ENOMEM);
         ret = av_bsf_receive_packet(ost->bsfs[b], tmp);
         if (ret == AVERROR(EAGAIN) || ret == AVERROR_EOF) {
             av_packet_free(&tmp);
@@ -624,7 +621,11 @@ static int open_bsfs(out_stream_t *ost, const AVCodecParameters *par, char *err,
     const ffj_val *bsfs = ffj_get(ost->ir_stream, "bitstream_filters");
     if (!bsfs || bsfs->type != FFJ_ARRAY)
         return 0;
-    for (size_t i = 0; i < bsfs->u.arr.len && ost->n_bsfs < MAX_BSFS; i++) {
+    if (bsfs->u.arr.len > MAX_BSFS) {
+        snprintf(err, err_cap, "native stream supports at most %d bitstream filters", MAX_BSFS);
+        return AVERROR(ENOSYS);
+    }
+    for (size_t i = 0; i < bsfs->u.arr.len; i++) {
         const ffj_val *b = bsfs->u.arr.items[i];
         const char *name = ffj_str(ffj_get(b, "filter"), NULL);
         const AVBitStreamFilter *f = name ? av_bsf_get_by_name(name) : NULL;
@@ -709,8 +710,9 @@ static int configure_filter_graph(const ffir_pipeline *p, const ffj_val *g_ir,
     const AVFilter *asink = avfilter_get_by_name("abuffersink");
 
     for (AVFilterInOut *cur = inputs; cur; cur = cur->next) {
-        if (gs->n_ins >= MAX_STREAMS) {
-            ret = AVERROR(EINVAL);
+        if (gs->n_ins >= MAX_GRAPH_PADS) {
+            snprintf(err, err_cap, "native graph supports at most %d input pads", MAX_GRAPH_PADS);
+            ret = AVERROR(ENOSYS);
             goto fail;
         }
         int in_idx = 0, st_idx = 0;
@@ -768,8 +770,9 @@ static int configure_filter_graph(const ffir_pipeline *p, const ffj_val *g_ir,
     }
 
     for (AVFilterInOut *cur = outputs; cur; cur = cur->next) {
-        if (gs->n_outs >= MAX_STREAMS) {
-            ret = AVERROR(EINVAL);
+        if (gs->n_outs >= MAX_GRAPH_PADS) {
+            snprintf(err, err_cap, "native graph supports at most %d output pads", MAX_GRAPH_PADS);
+            ret = AVERROR(ENOSYS);
             goto fail;
         }
         enum AVMediaType mt = avfilter_pad_get_type(cur->filter_ctx->output_pads, cur->pad_idx);
@@ -950,6 +953,17 @@ static int check_interrupt(void *opaque)
     return state->cancelled;
 }
 
+static int output_exists(const ffj_val *o, const ffir_run_opts *opts, char *err, size_t cap)
+{
+    const char *url = ffj_str(ffj_get(o, "url"), NULL);
+    struct stat st;
+    if (!url || (opts && opts->force_overwrite) ||
+        strcmp(ffj_str(ffj_get(o, "on_exists"), "fail"), "fail") || stat(url, &st) != 0)
+        return 0;
+    snprintf(err, cap, "output file already exists (on_exists=fail): %s", url);
+    return 1;
+}
+
 static ffir_receipt run_pipeline(const ffir_pipeline *p, const ffir_run_opts *opts,
                                  ffir_transform_cb transform, ffir_interrupt_cb interrupt,
                                  void *opaque)
@@ -972,23 +986,45 @@ static ffir_receipt run_pipeline(const ffir_pipeline *p, const ffir_run_opts *op
         return rec;
     }
 
-    input_state_t ins[MAX_INS];
-    out_state_t outs[MAX_OUTS];
-    graph_state_t graphs[MAX_STREAMS];
-    memset(ins, 0, sizeof(ins));
-    memset(outs, 0, sizeof(outs));
-    memset(graphs, 0, sizeof(graphs));
+    input_state_t *ins = NULL;
+    out_state_t *outs = NULL;
+    graph_state_t graphs[MAX_GRAPHS] = {0};
     int n_ins = 0, n_outs = 0, n_graphs = 0;
     int64_t total_frames = 0;
     int ret = 0;
 
     const ffj_val *ir_ins = ffj_get(p->root, "inputs");
+    const ffj_val *ir_outs = ffj_get(p->root, "outputs");
+    const ffj_val *ir_graphs = ffj_get(p->root, "graphs");
+    size_t explicit_graphs = ffir_graph_count(p);
     if (!ir_ins || ir_ins->type != FFJ_ARRAY || ir_ins->u.arr.len == 0) {
         rec.status = FFIR_ERR_SCHEMA;
         snprintf(rec.error, sizeof(rec.error), "pipeline has no inputs");
         goto cleanup;
     }
-    for (size_t i = 0; i < ir_ins->u.arr.len && n_ins < MAX_INS; i++) {
+    if (!ir_outs || ir_outs->type != FFJ_ARRAY || ir_outs->u.arr.len == 0) {
+        rec.status = FFIR_ERR_SCHEMA;
+        snprintf(err, sizeof(err), "pipeline has no outputs");
+        goto cleanup;
+    }
+    if (ir_ins->u.arr.len > INT_MAX || ir_outs->u.arr.len > INT_MAX) {
+        rec.status = FFIR_ERR_UNSUPPORTED;
+        snprintf(err, sizeof(err), "too many inputs or outputs for native stream indices");
+        goto cleanup;
+    }
+    if (explicit_graphs > MAX_GRAPHS) {
+        rec.status = FFIR_ERR_UNSUPPORTED;
+        snprintf(err, sizeof(err), "native execution supports at most %d graphs", MAX_GRAPHS);
+        goto cleanup;
+    }
+    ins = calloc(ir_ins->u.arr.len, sizeof(*ins));
+    outs = calloc(ir_outs->u.arr.len, sizeof(*outs));
+    if (!ins || !outs) {
+        rec.status = FFIR_ERR_LIBAV;
+        snprintf(err, sizeof(err), "cannot allocate input and output state");
+        goto cleanup;
+    }
+    for (size_t i = 0; i < ir_ins->u.arr.len; i++) {
         if (interrupt && check_interrupt(&stop))
             goto cleanup;
         input_state_t *is = &ins[n_ins++];
@@ -1025,9 +1061,13 @@ static ffir_receipt run_pipeline(const ffir_pipeline *p, const ffir_run_opts *op
             rec.status = FFIR_ERR_LIBAV;
             goto cleanup;
         }
+        is->decs = calloc(is->fmt->nb_streams, sizeof(*is->decs));
+        if (!is->decs && is->fmt->nb_streams) {
+            rec.status = FFIR_ERR_LIBAV;
+            snprintf(err, sizeof(err), "cannot allocate input streams");
+            goto cleanup;
+        }
         is->n_dec = (int)is->fmt->nb_streams;
-        is->decs = calloc((size_t)is->n_dec, sizeof(*is->decs));
-        is->dec_used = calloc((size_t)is->n_dec, sizeof(*is->dec_used));
 
         const char *offset = ffj_str(ffj_get(inp, "ts_offset"), NULL);
         if (offset && ffir_parse_time_us(offset, &is->offset_us) < 0) {
@@ -1050,44 +1090,39 @@ static ffir_receipt run_pipeline(const ffir_pipeline *p, const ffir_run_opts *op
             goto cleanup;
     }
 
-    const ffj_val *ir_graphs = ffj_get(p->root, "graphs");
-    if (ir_graphs && ir_graphs->type == FFJ_ARRAY) {
-        for (size_t gi = 0; gi < ir_graphs->u.arr.len && n_graphs < MAX_STREAMS; gi++) {
-            ret = configure_filter_graph(p, ir_graphs->u.arr.items[gi], ins, n_ins,
-                                         &graphs[n_graphs], err, sizeof(err));
-            if (ret < 0) {
-                rec.status = FFIR_ERR_LIBAV;
-                goto cleanup;
-            }
-            n_graphs++;
+    for (size_t gi = 0; gi < explicit_graphs; gi++) {
+        ret = configure_filter_graph(p, ir_graphs->u.arr.items[gi], ins, n_ins,
+                                     &graphs[n_graphs++], err, sizeof(err));
+        if (ret < 0) {
+            rec.status = ret == AVERROR(ENOSYS) ? FFIR_ERR_UNSUPPORTED : FFIR_ERR_LIBAV;
+            goto cleanup;
         }
     }
 
-    const ffj_val *ir_outs = ffj_get(p->root, "outputs");
-    if (!ir_outs || ir_outs->type != FFJ_ARRAY || ir_outs->u.arr.len == 0) {
-        rec.status = FFIR_ERR_SCHEMA;
-        snprintf(rec.error, sizeof(rec.error), "pipeline has no outputs");
-        goto cleanup;
-    }
+    /* Claim each slot before setup so cleanup owns even a partially built route.
+     * Delay all output I/O until every destination and stream has been checked. */
     int skip_mux = opts && opts->skip_mux;
-    for (size_t oi = 0; oi < ir_outs->u.arr.len && n_outs < MAX_OUTS; oi++) {
+    for (size_t oi = 0; oi < ir_outs->u.arr.len; oi++) {
+        if (interrupt && check_interrupt(&stop))
+            goto cleanup;
         const ffj_val *o = ir_outs->u.arr.items[oi];
         const char *url = ffj_str(ffj_get(o, "url"), NULL);
-        const char *on_exists = ffj_str(ffj_get(o, "on_exists"), "fail");
-        if (!skip_mux && (!opts || !opts->force_overwrite) && !strcmp(on_exists, "fail")) {
-            struct stat st_buf;
-            if (url && stat(url, &st_buf) == 0) {
-                snprintf(err, sizeof(err), "output file already exists (on_exists=fail): %s", url);
-                rec.status = FFIR_ERR_EXISTS;
-                goto cleanup;
-            }
+        if (!skip_mux && output_exists(o, opts, err, sizeof(err))) {
+            rec.status = FFIR_ERR_EXISTS;
+            goto cleanup;
         }
 
-        out_state_t *os = &outs[n_outs];
+        int out_idx = n_outs++;
+        out_state_t *os = &outs[out_idx];
         os->ir_out = o;
         os->skip_mux = skip_mux;
 
         if (!skip_mux) {
+            if (!url || !url[0]) {
+                rec.status = FFIR_ERR_SCHEMA;
+                snprintf(err, sizeof(err), "missing URL for output %d", out_idx);
+                goto cleanup;
+            }
             const char *fmt_name = ffir_guess_muxer(o);
             ret = avformat_alloc_output_context2(&os->fmt, NULL, fmt_name, url);
             if (ret < 0 || !os->fmt) {
@@ -1095,6 +1130,16 @@ static ffir_receipt run_pipeline(const ffir_pipeline *p, const ffir_run_opts *op
                          url ? url : "", av_err2str(ret));
                 rec.status = FFIR_ERR_LIBAV;
                 goto cleanup;
+            }
+            if (strcmp(os->fmt->oformat->name, "null")) {
+                for (int prev = 0; prev < out_idx; prev++) {
+                    if (strcmp(outs[prev].fmt->oformat->name, "null") &&
+                        !strcmp(url, ffj_str(ffj_get(outs[prev].ir_out, "url"), ""))) {
+                        snprintf(err, sizeof(err), "duplicate output URL: %s", url);
+                        rec.status = FFIR_ERR_SCHEMA;
+                        goto cleanup;
+                    }
+                }
             }
             if (!ffj_bool(ffj_get(o, "metadata_strip"), 0) && ins[0].fmt->metadata)
                 av_dict_copy(&os->fmt->metadata, ins[0].fmt->metadata, 0);
@@ -1121,16 +1166,39 @@ static ffir_receipt run_pipeline(const ffir_pipeline *p, const ffir_run_opts *op
                         ffir_parse_time_us(ffj_str(ffj_get(o_seek, "duration"), NULL), &o_dur_us) == 0;
 
         const ffj_val *sts = ffj_get(o, "streams");
-        if (sts && sts->type == FFJ_ARRAY && sts->u.arr.len > 0) {
-            for (size_t si = 0; si < sts->u.arr.len && os->n_streams < MAX_STREAMS; si++) {
+        size_t count = sts && sts->type == FFJ_ARRAY ? sts->u.arr.len : 0;
+        int implicit_copy = !count && codec_default && !strcmp(codec_default, "copy") && !skip_mux;
+        if (implicit_copy)
+            count = ins[0].fmt->nb_streams;
+        if (count > INT_MAX) {
+            rec.status = FFIR_ERR_UNSUPPORTED;
+            snprintf(err, sizeof(err), "too many streams for output %d", out_idx);
+            goto cleanup;
+        }
+        os->streams = calloc(count, sizeof(*os->streams));
+        if (!os->streams && count) {
+            rec.status = FFIR_ERR_LIBAV;
+            snprintf(err, sizeof(err), "cannot allocate streams for output %d", out_idx);
+            goto cleanup;
+        }
+        if (!implicit_copy) {
+            for (size_t si = 0; si < count; si++) {
                 const ffj_val *s = sts->u.arr.items[si];
                 const ffj_val *src = ffj_get(s, "source");
                 const char *gid = src ? ffj_str(ffj_get(src, "graph"), NULL) : NULL;
                 const char *pad = src ? ffj_str(ffj_get(src, "pad"), NULL) : NULL;
                 const char *cname = ffj_str(ffj_get(s, "codec"), codec_default);
                 int is_copy = cname && !strcmp(cname, "copy");
+                const ffj_val *bsfs = ffj_get(s, "bitstream_filters");
+                if (!skip_mux && (!is_copy || gid) && bsfs && bsfs->type == FFJ_ARRAY &&
+                    bsfs->u.arr.len) {
+                    rec.status = FFIR_ERR_UNSUPPORTED;
+                    snprintf(err, sizeof(err), "native bitstream filters require stream copy");
+                    goto cleanup;
+                }
 
-                out_stream_t *ost = &os->streams[os->n_streams];
+                int stream_idx = os->n_streams++;
+                out_stream_t *ost = &os->streams[stream_idx];
                 ost->transform = transform;
                 ost->ir_stream = s;
                 ost->is_copy = is_copy;
@@ -1142,7 +1210,8 @@ static ffir_receipt run_pipeline(const ffir_pipeline *p, const ffir_run_opts *op
 
                 if (gid && pad) {
                     int g_idx = -1, go_idx = -1;
-                    for (int gi = 0; gi < n_graphs; gi++) {
+                    /* Conversion graphs appended during output setup have no IR entry. */
+                    for (int gi = 0; gi < (int)explicit_graphs; gi++) {
                         const char *ir_gid = ffj_str(ffj_get(ir_graphs->u.arr.items[gi], "id"), "");
                         if (strcmp(ir_gid, gid) != 0)
                             continue;
@@ -1160,23 +1229,29 @@ static ffir_receipt run_pipeline(const ffir_pipeline *p, const ffir_run_opts *op
                         rec.status = FFIR_ERR_SCHEMA;
                         goto cleanup;
                     }
+                    graph_out_t *go = &graphs[g_idx].outs[go_idx];
+                    if (go->out_idx >= 0) {
+                        snprintf(err, sizeof(err), "pad '%s' on graph '%s' already mapped, use %s",
+                                 pad, gid, go->media == AVMEDIA_TYPE_AUDIO ? "asplit" : "split");
+                        rec.status = FFIR_ERR_SCHEMA;
+                        goto cleanup;
+                    }
                     ost->from_graph = 1;
                     ost->graph_idx = g_idx;
                     ost->graph_out_idx = go_idx;
-                    ost->media = graphs[g_idx].outs[go_idx].media;
-                    graphs[g_idx].outs[go_idx].out_idx = n_outs;
-                    graphs[g_idx].outs[go_idx].out_stream_idx = os->n_streams;
+                    ost->media = go->media;
+                    go->out_idx = out_idx;
+                    go->out_stream_idx = stream_idx;
 
-                    ret = open_encoder_for_stream(os, ost, graphs[g_idx].outs[go_idx].sink_ctx,
+                    ret = open_encoder_for_stream(os, ost, go->sink_ctx,
                                                   NULL, NULL, err, sizeof(err));
                     if (ret < 0) {
                         rec.status = FFIR_ERR_LIBAV;
                         goto cleanup;
                     }
-                    os->n_streams++;
                 } else if (src && ffj_get(src, "select")) {
                     int in_i = 0, st_i = 0;
-                    if (resolve_input_stream(ins, n_ins, ffj_get(src, "select"), &in_i, &st_i) != 0) {
+                    if (resolve_input_stream(p, ins, n_ins, ffj_get(src, "select"), &in_i, &st_i) != 0) {
                         snprintf(err, sizeof(err), "input stream selector matched no stream");
                         rec.status = FFIR_ERR_IO;
                         goto cleanup;
@@ -1184,23 +1259,25 @@ static ffir_receipt run_pipeline(const ffir_pipeline *p, const ffir_run_opts *op
                     AVStream *ist = ins[in_i].fmt->streams[st_i];
                     ost->media = ist->codecpar->codec_type;
                     if ((ost->media == AVMEDIA_TYPE_VIDEO && disable_v) ||
-                        (ost->media == AVMEDIA_TYPE_AUDIO && disable_a))
+                        (ost->media == AVMEDIA_TYPE_AUDIO && disable_a)) {
+                        os->n_streams--;
                         continue;
+                    }
                     ost->src_in_idx = in_i;
                     ost->src_stream_idx = st_i;
 
                     if (is_copy && !skip_mux) {
                         ost->ost = avformat_new_stream(os->fmt, NULL);
-                        if (!ost->ost) {
+                        if (!ost->ost || avcodec_parameters_copy(ost->ost->codecpar, ist->codecpar) < 0) {
+                            snprintf(err, sizeof(err), "cannot copy stream %d for output %d", st_i, out_idx);
                             rec.status = FFIR_ERR_LIBAV;
                             goto cleanup;
                         }
-                        avcodec_parameters_copy(ost->ost->codecpar, ist->codecpar);
                         ost->ost->codecpar->codec_tag = 0;
                         ost->ost->time_base = ist->time_base;
                         ret = open_bsfs(ost, ist->codecpar, err, sizeof(err));
                         if (ret < 0) {
-                            rec.status = FFIR_ERR_LIBAV;
+                            rec.status = ret == AVERROR(ENOSYS) ? FFIR_ERR_UNSUPPORTED : FFIR_ERR_LIBAV;
                             goto cleanup;
                         }
                     } else {
@@ -1216,7 +1293,7 @@ static ffir_receipt run_pipeline(const ffir_pipeline *p, const ffir_run_opts *op
                             goto cleanup;
                         }
                         AVCodecContext *dec = ins[in_i].decs[st_i];
-                        if (!skip_mux && ost->enc && n_graphs < MAX_STREAMS) {
+                        if (!skip_mux && ost->enc) {
                             int need_conv = 0;
                             if (ost->media == AVMEDIA_TYPE_VIDEO && dec->pix_fmt != ost->enc->pix_fmt)
                                 need_conv = 1;
@@ -1227,7 +1304,14 @@ static ffir_receipt run_pipeline(const ffir_pipeline *p, const ffir_run_opts *op
                                  ost->enc->frame_size > 0))
                                 need_conv = 1;
                             if (need_conv) {
-                                graph_state_t *cgs = &graphs[n_graphs];
+                                if (n_graphs >= MAX_GRAPHS) {
+                                    rec.status = FFIR_ERR_UNSUPPORTED;
+                                    snprintf(err, sizeof(err), "conversion exceeds native limit of %d graphs",
+                                             MAX_GRAPHS);
+                                    goto cleanup;
+                                }
+                                ost->graph_idx = n_graphs++;
+                                graph_state_t *cgs = &graphs[ost->graph_idx];
                                 ret = build_simple_passthrough_graph(
                                     &ins[in_i], st_i, ost->media,
                                     ost->media == AVMEDIA_TYPE_VIDEO ? av_get_pix_fmt_name(ost->enc->pix_fmt) : NULL,
@@ -1238,24 +1322,25 @@ static ffir_receipt run_pipeline(const ffir_pipeline *p, const ffir_run_opts *op
                                     goto cleanup;
                                 }
                                 cgs->ins[0].in_idx = in_i;
-                                cgs->outs[0].out_idx = n_outs;
-                                cgs->outs[0].out_stream_idx = os->n_streams;
+                                cgs->outs[0].out_idx = out_idx;
+                                cgs->outs[0].out_stream_idx = stream_idx;
                                 if (ost->media == AVMEDIA_TYPE_AUDIO && ost->enc->frame_size > 0)
                                     av_buffersink_set_frame_size(cgs->outs[0].sink_ctx,
                                                                  (unsigned)ost->enc->frame_size);
                                 ost->from_graph = 1;
-                                ost->graph_idx = n_graphs;
                                 ost->graph_out_idx = 0;
-                                n_graphs++;
                             }
                         }
                     }
-                    os->n_streams++;
+                } else {
+                    rec.status = FFIR_ERR_SCHEMA;
+                    snprintf(err, sizeof(err), "missing source for stream %zu of output %d", si, out_idx);
+                    goto cleanup;
                 }
             }
-        } else if (codec_default && !strcmp(codec_default, "copy") && !skip_mux) {
+        } else {
             AVFormatContext *ifc = ins[0].fmt;
-            for (unsigned si = 0; si < ifc->nb_streams && os->n_streams < MAX_STREAMS; si++) {
+            for (unsigned si = 0; si < ifc->nb_streams; si++) {
                 enum AVMediaType mt = ifc->streams[si]->codecpar->codec_type;
                 if ((mt == AVMEDIA_TYPE_VIDEO && disable_v) ||
                     (mt == AVMEDIA_TYPE_AUDIO && disable_a))
@@ -1270,14 +1355,44 @@ static ffir_receipt run_pipeline(const ffir_pipeline *p, const ffir_run_opts *op
                 ost->src_in_idx = 0;
                 ost->src_stream_idx = (int)si;
                 ost->ost = avformat_new_stream(os->fmt, NULL);
-                avcodec_parameters_copy(ost->ost->codecpar, ifc->streams[si]->codecpar);
+                if (!ost->ost || avcodec_parameters_copy(ost->ost->codecpar, ifc->streams[si]->codecpar) < 0) {
+                    snprintf(err, sizeof(err), "cannot copy stream %u for output %d", si, out_idx);
+                    rec.status = FFIR_ERR_LIBAV;
+                    goto cleanup;
+                }
                 ost->ost->codecpar->codec_tag = 0;
                 ost->ost->time_base = ifc->streams[si]->time_base;
                 os->n_streams++;
             }
         }
 
-        if (!skip_mux) {
+        if (!os->n_streams && !skip_mux) {
+            rec.status = FFIR_ERR_UNSUPPORTED;
+            snprintf(err, sizeof(err), "no active native streams for output '%s'", url);
+            goto cleanup;
+        }
+    }
+
+    for (int gi = 0; gi < (int)explicit_graphs; gi++) {
+        for (int k = 0; k < graphs[gi].n_outs; k++) {
+            if (graphs[gi].outs[k].out_idx < 0) {
+                rec.status = FFIR_ERR_SCHEMA;
+                snprintf(err, sizeof(err), "unmapped output pad '%s' on graph '%s'",
+                         graphs[gi].outs[k].pad, ffj_str(ffj_get(ir_graphs->u.arr.items[gi], "id"), ""));
+                goto cleanup;
+            }
+        }
+    }
+    if (!skip_mux) {
+        for (int oi = 0; oi < n_outs; oi++) {
+            out_state_t *os = &outs[oi];
+            const ffj_val *o = os->ir_out;
+            const char *url = ffj_str(ffj_get(o, "url"), "");
+            /* An earlier output may now exist under another spelling of this path. */
+            if (output_exists(o, opts, err, sizeof(err))) {
+                rec.status = FFIR_ERR_EXISTS;
+                goto cleanup;
+            }
             if (!(os->fmt->oformat->flags & AVFMT_NOFILE)) {
                 ret = avio_open(&os->fmt->pb, url, AVIO_FLAG_WRITE);
                 if (ret < 0) {
@@ -1297,7 +1412,6 @@ static ffir_receipt run_pipeline(const ffir_pipeline *p, const ffir_run_opts *op
             }
             os->header_written = 1;
         }
-        n_outs++;
     }
 
     /* 4. Main packet loop: round-robin across open inputs so multi-input graphs never deadlock. */
@@ -1338,10 +1452,8 @@ static ffir_receipt run_pipeline(const ffir_pipeline *p, const ffir_run_opts *op
                             for (int k = 0; k < graphs[gi].n_ins; k++) {
                                 if (graphs[gi].ins[k].in_idx == ii &&
                                     graphs[gi].ins[k].in_stream_idx == si) {
-                                    AVFrame *clone = av_frame_clone(dec_frame);
-                                    ret = av_buffersrc_add_frame_flags(graphs[gi].ins[k].src_ctx, clone,
+                                    ret = av_buffersrc_add_frame_flags(graphs[gi].ins[k].src_ctx, dec_frame,
                                                                        AV_BUFFERSRC_FLAG_KEEP_REF);
-                                    av_frame_free(&clone);
                                     if (ret == AVERROR_EOF) {
                                         graphs[gi].ins[k].eof_pushed = 1;
                                         ret = 0;
@@ -1416,6 +1528,10 @@ static ffir_receipt run_pipeline(const ffir_pipeline *p, const ffir_run_opts *op
                     out_stream_t *ost = &outs[oi].streams[k];
                     if (ost->is_copy && ost->src_in_idx == ii && ost->src_stream_idx == si) {
                         AVPacket *cp = av_packet_clone(pkt);
+                        if (!cp) {
+                            ret = AVERROR(ENOMEM);
+                            goto loop_done;
+                        }
                         ret = write_mux_packet(&outs[oi], ost, cp, ist->time_base, err, sizeof(err));
                         av_packet_free(&cp);
                         if (ret < 0) {
@@ -1440,10 +1556,8 @@ static ffir_receipt run_pipeline(const ffir_pipeline *p, const ffir_run_opts *op
                             if (graphs[gi].ins[k].in_idx == ii &&
                                 graphs[gi].ins[k].in_stream_idx == si &&
                                 !graphs[gi].ins[k].eof_pushed) {
-                                AVFrame *clone = av_frame_clone(dec_frame);
-                                ret = av_buffersrc_add_frame_flags(graphs[gi].ins[k].src_ctx, clone,
+                                ret = av_buffersrc_add_frame_flags(graphs[gi].ins[k].src_ctx, dec_frame,
                                                                    AV_BUFFERSRC_FLAG_KEEP_REF);
-                                av_frame_free(&clone);
                                 if (ret == AVERROR_EOF) {
                                     graphs[gi].ins[k].eof_pushed = 1;
                                     ret = 0;
@@ -1510,8 +1624,14 @@ static ffir_receipt run_pipeline(const ffir_pipeline *p, const ffir_run_opts *op
         }
         if (outs[oi].header_written && outs[oi].fmt) {
             ret = av_write_trailer(outs[oi].fmt);
+            if (!(outs[oi].fmt->oformat->flags & AVFMT_NOFILE) && outs[oi].fmt->pb) {
+                int closed = avio_closep(&outs[oi].fmt->pb);
+                if (ret >= 0)
+                    ret = closed;
+            }
             if (ret < 0) {
-                snprintf(err, sizeof(err), "av_write_trailer failed: %s", av_err2str(ret));
+                snprintf(err, sizeof(err), "cannot finish output '%s': %s",
+                         ffj_str(ffj_get(outs[oi].ir_out, "url"), ""), av_err2str(ret));
                 goto loop_done;
             }
         }
@@ -1559,6 +1679,7 @@ cleanup:
             for (int b = 0; b < ost->n_bsfs; b++)
                 av_bsf_free(&ost->bsfs[b]);
         }
+        free(outs[oi].streams);
         if (outs[oi].fmt) {
             if (!(outs[oi].fmt->oformat->flags & AVFMT_NOFILE) && outs[oi].fmt->pb)
                 avio_closep(&outs[oi].fmt->pb);
@@ -1569,9 +1690,10 @@ cleanup:
         for (int si = 0; si < ins[ii].n_dec; si++)
             avcodec_free_context(&ins[ii].decs[si]);
         free(ins[ii].decs);
-        free(ins[ii].dec_used);
         avformat_close_input(&ins[ii].fmt);
     }
+    free(outs);
+    free(ins);
     return rec;
 }
 
