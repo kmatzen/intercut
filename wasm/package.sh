@@ -29,7 +29,7 @@ cat >"$pkg/package.json" <<JSON
   "type": "module",
   "publishConfig": {"access": "public"},
   "keywords": ["ffmpeg", "wasm", "video", "intercut"],
-  "description": "Intercut video sessions for Node and browsers powered by FFmpeg",
+  "description": "Read video frames and timestamps locally in Node or a browser with FFmpeg compiled to WebAssembly.",
   "repository": {"type": "git", "url": "git+https://github.com/kmatzen/intercut.git"},
   "homepage": "https://github.com/kmatzen/intercut/tree/main/wasm",
   "bugs": "https://github.com/kmatzen/intercut/issues",
