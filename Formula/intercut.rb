@@ -3,8 +3,8 @@ class Intercut < Formula
 
   desc "Build, validate and run FFmpeg pipelines"
   homepage "https://github.com/kmatzen/intercut"
-  url "https://github.com/kmatzen/intercut/releases/download/v0.4.1/intercut-0.4.1.tar.gz"
-  sha256 "341113ede06fe69bccadc959fd369e679c4ce5a121f71adba63c25b9de901c81"
+  url "https://github.com/kmatzen/intercut/releases/download/v0.4.4/intercut-0.4.4.tar.gz"
+  sha256 "cba4cf1e6c6961bf02613570a3d09913b02322025adc6c1a90440ac5355a6828"
   license "Apache-2.0"
   head "https://github.com/kmatzen/intercut.git", branch: "main"
 
