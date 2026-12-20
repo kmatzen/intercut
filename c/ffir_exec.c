@@ -33,6 +33,12 @@
 #define MAX_BSFS 8
 
 typedef struct {
+    AVCodecContext *ctx;
+    int sample_rate;
+    int64_t next_sample;
+} decoder_state_t;
+
+typedef struct {
     AVFormatContext *fmt;
     int64_t offset_us;
     int64_t seek_us;
@@ -41,7 +47,7 @@ typedef struct {
     int has_dur;
     int eof;
     int n_dec;
-    AVCodecContext **decs;
+    decoder_state_t *decs;
 } input_state_t;
 
 typedef struct {
@@ -333,7 +339,7 @@ static int parse_label_selector(const input_state_t *ins, int n_ins, const char 
 
 static int ensure_decoder(input_state_t *in, int st_idx, char *err, size_t err_cap)
 {
-    if (in->decs[st_idx])
+    if (in->decs[st_idx].ctx)
         return 0;
     AVStream *st = in->fmt->streams[st_idx];
     const AVCodec *dec = avcodec_find_decoder(st->codecpar->codec_id);
@@ -360,8 +366,47 @@ static int ensure_decoder(input_state_t *in, int st_idx, char *err, size_t err_c
         avcodec_free_context(&ctx);
         return ret;
     }
-    in->decs[st_idx] = ctx;
+    in->decs[st_idx].ctx = ctx;
     return 0;
+}
+
+/* Normalize once per decoded frame, before it fans out to filters and encoders.
+ * A millisecond container clock rounds packet starts. Keep exact sample counts
+ * between those starts, but let a timestamp discontinuity move the clock. */
+static AVRational prepare_decoded_frame(input_state_t *in, int si, AVFrame *frame)
+{
+    AVStream *stream = in->fmt->streams[si];
+    decoder_state_t *dec = &in->decs[si];
+    if (frame->pts == AV_NOPTS_VALUE)
+        frame->pts = frame->best_effort_timestamp;
+    if (dec->ctx->codec_type != AVMEDIA_TYPE_AUDIO)
+        return stream->time_base;
+
+    int rate = frame->sample_rate > 0 ? frame->sample_rate : dec->ctx->sample_rate;
+    if (rate <= 0)
+        return stream->time_base;
+    AVRational samples = {1, rate};
+    if (dec->sample_rate != rate) {
+        dec->sample_rate = rate;
+        dec->next_sample = AV_NOPTS_VALUE;
+    }
+    if (frame->pts != AV_NOPTS_VALUE) {
+        frame->pts = av_rescale_delta(stream->time_base, frame->pts, samples, frame->nb_samples,
+                                      &dec->next_sample, samples);
+    } else {
+        /* av_rescale_delta requires a real PTS. Continue from the last frame
+         * or use the shifted stream start until a timestamp is available. */
+        if (dec->next_sample == AV_NOPTS_VALUE) {
+            int64_t start = stream->start_time == AV_NOPTS_VALUE ? 0 : stream->start_time;
+            dec->next_sample = av_sat_add64(av_rescale_q(start, stream->time_base, samples),
+                                             av_rescale_q(in->offset_us, AV_TIME_BASE_Q, samples));
+        }
+        frame->pts = dec->next_sample;
+        dec->next_sample = av_sat_add64(frame->pts, frame->nb_samples);
+    }
+    frame->time_base = samples;
+    frame->duration = frame->nb_samples;
+    return samples;
 }
 
 static int apply_json_options(void *obj, const ffj_val *opts, AVDictionary **dict)
@@ -819,6 +864,15 @@ static const AVCodec *find_output_codec_for_pad(const ffir_pipeline *p, const ch
     return NULL;
 }
 
+/* Both explicit filters and implicit encoder conversions receive sample PTS. */
+static void audio_source_args(char *args, size_t cap, const AVCodecContext *dec)
+{
+    char layout[128];
+    av_channel_layout_describe(&dec->ch_layout, layout, sizeof(layout));
+    snprintf(args, cap, "time_base=1/%d:sample_rate=%d:sample_fmt=%s:channel_layout=%s",
+             dec->sample_rate, dec->sample_rate, av_get_sample_fmt_name(dec->sample_fmt), layout);
+}
+
 static int configure_filter_graph(const ffir_pipeline *p, const ffj_val *g_ir,
                                   input_state_t *ins, int n_ins, graph_state_t *gs,
                                   char *err, size_t err_cap)
@@ -860,7 +914,7 @@ static int configure_filter_graph(const ffir_pipeline *p, const ffj_val *g_ir,
             goto fail;
 
         AVStream *ist = ins[in_idx].fmt->streams[st_idx];
-        AVCodecContext *dec = ins[in_idx].decs[st_idx];
+        AVCodecContext *dec = ins[in_idx].decs[st_idx].ctx;
         char name[32], args[512];
         snprintf(name, sizeof(name), "in_%d", gs->n_ins);
         AVFilterContext *src_ctx = NULL;
@@ -876,14 +930,9 @@ static int configure_filter_graph(const ffir_pipeline *p, const ffj_val *g_ir,
                      ist->time_base.num, ist->time_base.den, sar.num, sar.den, fps.num, fps.den);
             ret = avfilter_graph_create_filter(&src_ctx, vsrc, name, args, NULL, gs->graph);
         } else {
-            char layout[128];
             if (dec->ch_layout.nb_channels == 0)
                 av_channel_layout_default(&dec->ch_layout, 2);
-            av_channel_layout_describe(&dec->ch_layout, layout, sizeof(layout));
-            snprintf(args, sizeof(args),
-                     "time_base=%d/%d:sample_rate=%d:sample_fmt=%s:channel_layout=%s",
-                     ist->time_base.num, ist->time_base.den,
-                     dec->sample_rate, av_get_sample_fmt_name(dec->sample_fmt), layout);
+            audio_source_args(args, sizeof(args), dec);
             ret = avfilter_graph_create_filter(&src_ctx, asrc, name, args, NULL, gs->graph);
         }
         if (ret < 0) {
@@ -1018,7 +1067,7 @@ static int build_simple_passthrough_graph(input_state_t *in, int st_idx, enum AV
     if (!gs->graph)
         return AVERROR(ENOMEM);
     AVStream *ist = in->fmt->streams[st_idx];
-    AVCodecContext *dec = in->decs[st_idx];
+    AVCodecContext *dec = in->decs[st_idx].ctx;
     AVFilterContext *src = NULL, *conv = NULL, *sink = NULL;
     char args[512];
     int ret;
@@ -1037,13 +1086,9 @@ static int build_simple_passthrough_graph(input_state_t *in, int st_idx, enum AV
         if (ret >= 0)
             ret = avfilter_graph_create_filter(&sink, avfilter_get_by_name("buffersink"), "out", NULL, NULL, gs->graph);
     } else {
-        char layout[128], out_layout[128];
-        av_channel_layout_describe(&dec->ch_layout, layout, sizeof(layout));
+        char out_layout[128];
         av_channel_layout_describe(cl, out_layout, sizeof(out_layout));
-        snprintf(args, sizeof(args),
-                 "time_base=%d/%d:sample_rate=%d:sample_fmt=%s:channel_layout=%s",
-                 ist->time_base.num, ist->time_base.den,
-                 dec->sample_rate, av_get_sample_fmt_name(dec->sample_fmt), layout);
+        audio_source_args(args, sizeof(args), dec);
         ret = avfilter_graph_create_filter(&src, avfilter_get_by_name("abuffer"), "in", args, NULL, gs->graph);
         if (ret >= 0) {
             snprintf(args, sizeof(args), "sample_fmts=%s:sample_rates=%d:channel_layouts=%s",
@@ -1432,13 +1477,13 @@ static ffir_receipt run_pipeline(const ffir_pipeline *p, const ffir_run_opts *op
                             rec.status = FFIR_ERR_LIBAV;
                             goto cleanup;
                         }
-                        ret = open_encoder_for_stream(os, ost, NULL, ins[in_i].decs[st_i],
+                        ret = open_encoder_for_stream(os, ost, NULL, ins[in_i].decs[st_i].ctx,
                                                       ist, err, sizeof(err));
                         if (ret < 0) {
                             rec.status = FFIR_ERR_LIBAV;
                             goto cleanup;
                         }
-                        AVCodecContext *dec = ins[in_i].decs[st_i];
+                        AVCodecContext *dec = ins[in_i].decs[st_i].ctx;
                         if (!skip_mux && ost->enc) {
                             int need_conv = 0;
                             if (ost->media == AVMEDIA_TYPE_VIDEO && dec->pix_fmt != ost->enc->pix_fmt)
@@ -1589,10 +1634,11 @@ static ffir_receipt run_pipeline(const ffir_pipeline *p, const ffir_run_opts *op
                 is->eof = 1;
                 active_ins--;
                 for (int si = 0; si < is->n_dec; si++) {
-                    if (!is->decs[si])
+                    if (!is->decs[si].ctx)
                         continue;
-                    avcodec_send_packet(is->decs[si], NULL);
-                    while (avcodec_receive_frame(is->decs[si], dec_frame) == 0) {
+                    avcodec_send_packet(is->decs[si].ctx, NULL);
+                    while (avcodec_receive_frame(is->decs[si].ctx, dec_frame) == 0) {
+                        AVRational frame_tb = prepare_decoded_frame(is, si, dec_frame);
                         for (int gi = 0; gi < n_graphs; gi++) {
                             for (int k = 0; k < graphs[gi].n_ins; k++) {
                                 if (graphs[gi].ins[k].in_idx == ii &&
@@ -1614,8 +1660,7 @@ static ffir_receipt run_pipeline(const ffir_pipeline *p, const ffir_run_opts *op
                                 out_stream_t *ost = &outs[oi].streams[k];
                                 if (!ost->is_copy && !ost->from_graph &&
                                     ost->src_in_idx == ii && ost->src_stream_idx == si) {
-                                    ret = encode_and_mux(&outs[oi], ost, dec_frame,
-                                                         is->fmt->streams[si]->time_base,
+                                    ret = encode_and_mux(&outs[oi], ost, dec_frame, frame_tb,
                                                          opts, &total_frames, t0, err, sizeof(err));
                                     if (ret < 0)
                                         goto loop_done;
@@ -1687,14 +1732,13 @@ static ffir_receipt run_pipeline(const ffir_pipeline *p, const ffir_run_opts *op
                 }
             }
 
-            if (si < is->n_dec && is->decs[si]) {
-                ret = avcodec_send_packet(is->decs[si], pkt);
+            if (si < is->n_dec && is->decs[si].ctx) {
+                ret = avcodec_send_packet(is->decs[si].ctx, pkt);
                 av_packet_unref(pkt);
                 if (ret < 0 && ret != AVERROR(EAGAIN))
                     continue;
-                while (avcodec_receive_frame(is->decs[si], dec_frame) == 0) {
-                    if (dec_frame->pts == AV_NOPTS_VALUE)
-                        dec_frame->pts = dec_frame->best_effort_timestamp;
+                while (avcodec_receive_frame(is->decs[si].ctx, dec_frame) == 0) {
+                    AVRational frame_tb = prepare_decoded_frame(is, si, dec_frame);
                     for (int gi = 0; gi < n_graphs; gi++) {
                         int pushed = 0;
                         for (int k = 0; k < graphs[gi].n_ins; k++) {
@@ -1727,7 +1771,7 @@ static ffir_receipt run_pipeline(const ffir_pipeline *p, const ffir_run_opts *op
                             out_stream_t *ost = &outs[oi].streams[k];
                             if (!ost->is_copy && !ost->from_graph &&
                                 ost->src_in_idx == ii && ost->src_stream_idx == si) {
-                                ret = encode_and_mux(&outs[oi], ost, dec_frame, ist->time_base,
+                                ret = encode_and_mux(&outs[oi], ost, dec_frame, frame_tb,
                                                      opts, &total_frames, t0, err, sizeof(err));
                                 if (ret < 0) {
                                     av_frame_unref(dec_frame);
@@ -1833,7 +1877,7 @@ cleanup:
     }
     for (int ii = 0; ii < n_ins; ii++) {
         for (int si = 0; si < ins[ii].n_dec; si++)
-            avcodec_free_context(&ins[ii].decs[si]);
+            avcodec_free_context(&ins[ii].decs[si].ctx);
         free(ins[ii].decs);
         avformat_close_input(&ins[ii].fmt);
     }
