@@ -403,7 +403,7 @@ class Studio:
             note = f"{track.media.upper()} {track.index}    step {self.step}s"
             if fx:
                 note += "    " + " + ".join(fx)
-        if len(rows) > height:
+        if len(rows) > height and not self.prompt and not self.message:
             note = f"{offset + 1}-{offset + height}/{len(rows)}  PgUp/PgDn   " + note
         yield note, "accent"
         yield " " + self.footer(), "bar"
@@ -490,6 +490,9 @@ async def _loop(screen, curses, studio):
             try:
                 if await studio.key(keys.get(code, str(code)), width, height):
                     break
+            except (dsl.DSLEvalError, dsl.DSLSyntaxError) as exc:
+                detail = str(exc).removeprefix(exc.location)
+                studio.message = f"Line {exc.line}{detail}"
             except (ValueError, OSError, RuntimeError) as exc:
                 studio.message = str(exc)
     finally:

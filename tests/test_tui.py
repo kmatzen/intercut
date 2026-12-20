@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from ffmpeg_sdk import _tui
+from ffmpeg_sdk import DSLEvalError, _tui
 from ffmpeg_sdk.cli import main
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
@@ -93,6 +93,24 @@ def test_parameter_edits_and_reloads_are_atomic(tmp_path):
         assert ui.params == {"width": "256"}
 
     asyncio.run(scenario())
+
+
+def test_failed_calculation_keeps_the_previous_edit(tmp_path):
+    path = tmp_path / "half.ff"
+    path.write_text(
+        "param divisor: Int = 2\n"
+        'src = open("input.mkv")\n'
+        "small = src.v |> scale(640/$divisor, 180)\n"
+        'small -> "result.mp4" { h264(crf: 18) }\n'
+    )
+    ui = _tui.Studio(path)
+    original = ui.pipe
+    with pytest.raises(DSLEvalError, match="division by zero") as error:
+        asyncio.run(_keys(ui, "3", "ENTER", "\x15", "0", "ENTER"))
+    assert error.value.line == 3
+    assert ui.pipe is original and not ui.params
+    asyncio.run(_keys(ui, "ENTER", "\x15", "4", "ENTER"))
+    assert ui.params == {"divisor": "4"}
 
 
 def test_saved_ir_and_keyframes(tmp_path):
