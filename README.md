@@ -193,8 +193,14 @@ intercut compile inset.ff
 intercut run inset.ff --no-overwrite
 ```
 
-After rendering, [`intercut verify`](docs/sync.md#check-a-saved-video) can
-compare the output timestamps with the screen recording.
+This Matroska file stores timestamps in milliseconds. At 24 fps the
+second frame falls at 1/24 of a second, which rounds to 42 ms. Allow
+for that rounding when you [compare timestamps](docs/sync.md#check-a-saved-video)
+with the screen recording.
+
+```sh
+intercut verify mix.mkv --reference clip.mp4 --timestamps --tolerance 1/1000
+```
 
 ## Choose a guide
 
