@@ -3,7 +3,7 @@
 Commands:
     intercut catalog   [ID | --search TEXT] [--json]           Browse bundled .ff source
     intercut reference [--json]                                 Show the .ff syntax reference
-    intercut verify    FILE [--reference FILE]                 Check decoded output timing
+    intercut verify    FILE [--reference FILE]                 Check stream layout, timing and content
     intercut check     <FILE.ff | --ir FILE | -- ffmpeg ...>   Validate in ~25 ms before encoding
     intercut compile   <FILE.ff | --ir FILE | -- ffmpeg ...>   Print the compiled ffmpeg command
     intercut decompile <--ir FILE | -- ffmpeg ...>             Decompile ffmpeg CLI or IR into .ff
@@ -130,6 +130,16 @@ def _cmd_verify(args: argparse.Namespace) -> int:
             timestamps=args.timestamps,
             video_stream=args.video_stream,
             audio_stream=args.audio_stream,
+            layout=args.layout,
+            pixel_frames=args.pixel_frame,
+            region=tuple(args.region) if args.region else None,
+            pixel_tolerance=args.pixel_tolerance,
+            samples=args.samples,
+            silence=args.silence,
+            audio_channel=args.audio_channel,
+            sample_tolerance=args.sample_tolerance,
+            audio_interval=tuple(args.audio_interval) if args.audio_interval else None,
+            max_audio_drift=args.max_audio_drift,
         )
     except ValueError as exc:
         if args.json:
@@ -578,12 +588,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_check.add_argument("cmd", nargs="*", help=".ff file or ffmpeg command after --")
     p_check.set_defaults(func=_cmd_check)
 
-    verify = sub.add_parser("verify", help="Verify decoded video timing and packet order")
+    verify = sub.add_parser("verify", help="Verify stream layout, timing and decoded content")
     verify.add_argument("path", help="Rendered media file")
+    verify.add_argument(
+        "--layout",
+        metavar="TYPES",
+        type=lambda value: [kind.strip() for kind in value.split(",")],
+        help="Expected stream types in file order, e.g. video,audio",
+    )
     verify.add_argument("--frames", type=int, help="Expected decoded video frame count")
     verify.add_argument("--duration", help="Expected video duration in seconds")
     verify.add_argument("--av-offset", help="First audio PTS minus first video PTS in seconds")
-    verify.add_argument("--reference", help="Match every decoded video PTS against this file")
+    verify.add_argument(
+        "--reference", metavar="FILE", help="Match video PTS and any requested pixels or samples"
+    )
     verify.add_argument(
         "--tolerance", default="0", help="Allowed time error in seconds, e.g. 1/1000"
     )
@@ -595,6 +613,57 @@ def build_parser() -> argparse.ArgumentParser:
         help="Require strictly increasing frame PTS and packet DTS per A/V stream",
     )
     verify.add_argument("--json", action="store_true", help="Emit measured values and failures")
+    picture = verify.add_argument_group("picture checks")
+    picture.add_argument(
+        "--pixel-frame",
+        type=int,
+        action="append",
+        metavar="N",
+        help="Compare frame N with --reference (zero-based presentation order, repeatable)",
+    )
+    picture.add_argument(
+        "--region",
+        type=int,
+        nargs=4,
+        metavar=("X", "Y", "W", "H"),
+        help="Limit --pixel-frame to this rectangle in pixels",
+    )
+    picture.add_argument(
+        "--pixel-tolerance",
+        type=int,
+        default=0,
+        metavar="N",
+        help="Maximum absolute difference per RGB24 channel (0 to 255, default 0)",
+    )
+    audio = verify.add_argument_group("audio checks")
+    audio.add_argument(
+        "--samples", action="store_true", help="Compare PCM samples with --reference"
+    )
+    audio.add_argument("--silence", action="store_true", help="Check PCM samples against zero")
+    audio.add_argument(
+        "--audio-channel",
+        type=int,
+        metavar="N",
+        help="Zero-based channel for sample checks (default all)",
+    )
+    audio.add_argument(
+        "--sample-tolerance",
+        type=float,
+        default=0,
+        metavar="LEVEL",
+        help="Maximum absolute sample error as a fraction of full scale (0 to 1, default 0)",
+    )
+    audio.add_argument(
+        "--audio-interval",
+        nargs=2,
+        metavar=("START", "END"),
+        help="Check audio from START up to END, in seconds from the first sample (end excluded)",
+    )
+    audio.add_argument(
+        "--max-audio-drift",
+        metavar="SECONDS",
+        help="Limit audio frame PTS deviation from the running sample clock in seconds",
+    )
     verify.set_defaults(func=_cmd_verify)
 
     p_graph = sub.add_parser(

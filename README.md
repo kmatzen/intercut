@@ -95,6 +95,7 @@ intercut catalog helpers
 | Write parameterized edits with reusable functions | [The .ff language](docs/dsl.md) |
 | Import FFmpeg arguments, check a file, run a saved plan or set up editor support | [CLI and language server](docs/cli.md) |
 | Composite different frame rates and assert output PTS | [Overlay clocks and verification](docs/sync.md) |
+| Catch a missing overlay, frozen picture or wrong audio track | [Check decoded pictures and sound](docs/sync.md#check-pictures-and-sound) |
 | Repair missing stream maps and unavailable encoders | [Structured diagnostics](docs/diagnostics.md) |
 | Print an ASCII timeline, follow filter branches or inspect keyframes | [Timelines and composition](docs/timeline.md) |
 | Read frames, process pixels or work with HDR and CUDA DLPack | [Video sessions](docs/video.md) |

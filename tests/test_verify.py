@@ -90,6 +90,37 @@ def test_irregular_absolute_times_and_inclusive_tolerance(tmp_path):
     assert (issue["actual"], issue["expected"]) == ("3/5", "1/2")
 
 
+def test_lossy_frame_uses_inclusive_per_channel_limit(bframes, tracks):
+    # Independent raw decodes of the MPEG-4 and FFV1 versions of testsrc2.
+    def rgb(path):
+        return subprocess.check_output(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-i",
+                path,
+                "-map",
+                "0:v:0",
+                "-pix_fmt",
+                "rgb24",
+                "-frames:v",
+                "1",
+                "-f",
+                "rawvideo",
+                "-",
+            ],
+            timeout=15,
+        )
+
+    limit = max(abs(a - b) for a, b in zip(rgb(bframes), rgb(tracks), strict=True))
+    assert limit > 0
+    opts = {"reference": tracks, "pixel_frames": [0]}
+    assert_output(bframes, **opts, pixel_tolerance=limit)
+    (mismatch,) = verify_output(bframes, **opts, pixel_tolerance=limit - 1).errors
+    assert mismatch["code"] == "pixels" and mismatch["time"] == "0"
+
+
 def test_failed_assertions_and_missing_reference_stream(tracks, bframes):
     report = verify_output(tracks, frames=9, duration=2, av_offset=-1)
     assert not report.ok
@@ -142,11 +173,50 @@ def test_empty_invalid_truncated_and_missing_files(tmp_path, bframes):
         {"duration": -1},
         {"tolerance": "-1/3"},
         {"tolerance": "1/0"},
+        {"layout": "video,audio"},
+        {"layout": ["unknown type"]},
+        {"reference": "ref", "pixel_frames": []},
+        {"reference": "ref", "pixel_frames": [True]},
+        {"reference": "ref", "pixel_frames": [-1]},
+        {"reference": "ref", "pixel_frames": [0], "region": (1, 1, 0, 2)},
+        {"region": (0, 0, 3, 3)},
+        {"pixel_tolerance": 256},
+        {"audio_channel": 0},
+        {"silence": True, "audio_channel": -1},
+        {"samples": True, "silence": True, "reference": "ref"},
+        {"sample_tolerance": float("nan"), "silence": True},
+        {"audio_interval": (0, 1)},
+        {"audio_interval": (-1, 1), "max_audio_drift": 0},
+        {"max_audio_drift": "-1/500"},
     ],
 )
 def test_invalid_options_rejected_before_decode(options):
     with pytest.raises(ValueError):
         verify_output("unused", **options)
+
+
+def test_layout_only_reads_metadata(tracks, monkeypatch):
+    def unexpected(*args):
+        pytest.fail("layout should not decode frames")
+
+    monkeypatch.setattr(verify, "_records", unexpected)
+    kinds = ["audio", "video", "audio", "video"]
+    assert assert_output(tracks, layout=kinds).actual == {"layout": kinds}
+    (error,) = verify_output(tracks, layout=kinds[::-1]).errors
+    assert error["code"] == "layout"
+    assert (error["actual"], error["expected"]) == (kinds, kinds[::-1])
+
+
+def test_timing_only_never_calls_ffmpeg(tracks, monkeypatch):
+    run = subprocess.Popen
+
+    def check_command(command, *args, **kwargs):
+        assert command[0] == "ffprobe"
+        return run(command, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", check_command)
+    report = assert_output(tracks, frames=10, timestamps=True, reference=tracks)
+    assert report.actual == {"frames": 10, "duration": "1"}
 
 
 def test_missing_timestamps_and_duration_are_not_estimated(monkeypatch, bframes):
@@ -198,3 +268,37 @@ def test_verify_cli(tracks, capsys):
     assert json.loads(capsys.readouterr().out)["stage"] == "verify"
     assert main(["verify", str(tracks), "--frames", "1"]) == 1
     assert "frame_count" in capsys.readouterr().err
+
+
+def test_verify_content_cli(tracks, capsys):
+    from ffmpeg_sdk.cli import main
+
+    args = ["verify", str(tracks), "--json", "--audio-stream", "1"]
+    audio = shlex.split("--audio-channel 0 --audio-interval 0 1/4 --max-audio-drift 0")
+    picture = shlex.split(
+        "--layout audio,video,audio,video --video-stream 1 "
+        "--pixel-frame 0 --pixel-frame 4 --region 2 2 8 8 --pixel-tolerance 1"
+    )
+    assert main([*args, "--reference", str(tracks), *picture, "--samples", *audio]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["actual"]["pixel_frames"] == [0, 4]
+    assert result["actual"]["layout"] == ["audio", "video", "audio", "video"]
+
+    assert main([*args, "--silence", *audio]) == 1
+    (error,) = json.loads(capsys.readouterr().out)["errors"]
+    assert error["code"] == "silence" and "a:1" in error["location"]
+    assert Fraction(error["time"]) == Fraction(3, 8) + Fraction(1, 8000)
+    assert error["actual"] != error["expected"]
+    assert main([*args, "--silence", *audio, "--sample-tolerance", "0.125"]) == 0
+    assert json.loads(capsys.readouterr().out)["ok"]
+
+
+@pytest.mark.parametrize(
+    "options", ["--pixel-frame 0", "--samples", "--audio-interval 2 1 --silence"]
+)
+def test_verify_cli_invalid_content_options(options, capsys):
+    from ffmpeg_sdk.cli import main
+
+    assert main(["verify", "unused", "--json", *shlex.split(options)]) == 2
+    error = json.loads(capsys.readouterr().out)
+    assert error["stage"] == "verify" and not error["ok"] and error["error"]

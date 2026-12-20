@@ -126,8 +126,8 @@ Negative initial DTS and reordered packet PTS can be valid with B-frames.
 The strict timestamp check fails on missing or repeated timestamps even
 when a player can cope. Missing frame duration fails an explicit duration
 check. The verifier never estimates duration from average frame rate.
-These assertions check clocks, not pixel or audio content. The benchmark
-also compares decoded planes and samples.
+Use [picture and sound checks](#check-pictures-and-sound) when the clocks
+can match even though the wrong image or soundtrack made it into the file.
 
 With `--json`, read `errors` for the location, expected and actual values
 and a repair hint. Verification returns 0 on success, 1 for an unreadable
@@ -147,3 +147,83 @@ render expected to keep all 72 pictures, run
 `intercut verify onlyset.mp4 --frames 72 --duration 3 --json`.
 The check fails if a picture is missing or the duration cannot be verified.
 Use `--reference` when both files should have identical absolute video PTS.
+
+## Check pictures and sound
+
+Here is a failure you can reproduce in an empty directory. Both videos
+have four frames and the same soundtrack. The expected picture includes
+a white square. The candidate is missing it.
+
+```sh
+ffmpeg -v error -n -f lavfi -i color=black:s=64x48:r=4:d=1 \
+  -f lavfi -i sine=r=8000:d=1 -c:v ffv1 -c:a pcm_s16le base.nut
+ffmpeg -v error -n -i base.nut -vf drawbox=x=32:y=16:w=16:h=16:color=white:t=fill \
+  -c:v ffv1 -c:a copy marked.nut
+
+intercut verify base.nut --reference marked.nut --timestamps
+intercut verify base.nut --reference marked.nut --layout video,audio \
+  --pixel-frame 2 --region 32 16 16 16 --samples --audio-channel 0 \
+  --audio-interval 0 1/2 --max-audio-drift 0 --json
+```
+
+The timing check passes. The second command exits with status 1. In
+`errors[0]`, `location` is `output.v:0.frame[2].pixel[32,16].r`. At
+`time` **1/2**, the red channel was **0** and the expected value was
+**255**. The first 4,000 audio samples matched. Try `--region 0 0 16 16`
+to check an unchanged part of the frame.
+
+```python
+import intercut as ff
+
+report = ff.verify_output(
+    "base.nut", reference="marked.nut", layout=["video", "audio"],
+    pixel_frames=[2], region=(32, 16, 16, 16),
+    samples=True, audio_channel=0, audio_interval=(0, "1/2"), max_audio_drift=0,
+)
+print(report.errors[0])
+ff.assert_output("base.nut", reference="marked.nut", pixel_frames=[2], region=(0, 0, 16, 16))
+```
+
+| CLI option | Python argument | What it checks |
+| --- | --- | --- |
+| `--layout video,audio` | `layout=["video", "audio"]` | Exact stream types in file order, including any extra streams. Used alone, reads metadata only. |
+| `--pixel-frame N` | `pixel_frames=[N]` | Compare the selected zero-based picture against the same index in the reference. Repeat for multiple frames. |
+| `--region X Y W H` | `region=(x, y, w, h)` | Limit the comparison to a rectangle measured from the top left. |
+| `--pixel-tolerance N` | `pixel_tolerance=N` | Maximum absolute difference in each 8-bit RGB channel, from 0 to 255. |
+| `--samples` | `samples=True` | Compare decoded audio with the same stream ordinal in the reference. |
+| `--silence` | `silence=True` | Compare audio samples to zero without a reference. |
+| `--audio-channel N` | `audio_channel=N` | Check channel N, counting from zero. The default checks all channels. |
+| `--audio-interval START END` | `audio_interval=(start, end)` | Select seconds from the first sample, including start and excluding end. The default covers the entire track. |
+| `--sample-tolerance LEVEL` | `sample_tolerance=level` | Maximum absolute sample difference, from 0 to 1 in units of full scale. |
+| `--max-audio-drift SECONDS` | `max_audio_drift=seconds` | Bound the difference between audio frame PTS and the running sample clock. |
+
+### Choosing comparisons
+
+Use zero tolerance (the default) for exact equality in the decoded formats.
+For lossy output, choose limits using a known good encode. For example,
+`--pixel-tolerance 3 --sample-tolerance 0.001` permits a difference of
+three RGB levels and one thousandth of full scale. Each limit is inclusive.
+A single value over the limit fails the check. `--tolerance` still controls
+timing independently.
+
+- **Picture** checks use presentation order and require a constant frame
+  size and pixel format within each file. Both rasters must have the same
+  dimensions. FFmpeg converts to RGB24 before cropping, without automatic
+  rotation. This tests 8-bit RGB values and leaves alpha, HDR precision and
+  native plane identity outside the comparison. The reference still checks
+  the full video PTS sequence even for a single selected picture.
+- **Audio** checks use normalized floating-point PCM at the original rate.
+  Both files must have the same sample rate and channel count. Sample zero
+  aligns with sample zero. Use `--av-offset` separately to assert the start
+  delay. Both files must cover the requested interval, or have equal sample
+  counts for a whole-track comparison. Audio-only files work with these
+  checks. Use `--audio-stream` to select a different track.
+- **Drift** uses the absolute difference between each overlapping audio
+  frame's PTS and the first PTS plus preceding sample count divided by
+  sample rate. This detects gaps and overlaps even when the first PTS
+  is correct. Allow for the container time base, for example `1/1000` for
+  millisecond rounding. Drift measures the stream clock across all channels.
+
+Pixel and PCM comparisons start additional FFmpeg decoders only when
+requested. They stream from the beginning so frame indices and sample
+offsets work with irregular timestamps. A late selection can take time.
