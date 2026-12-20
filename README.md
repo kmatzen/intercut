@@ -1,15 +1,63 @@
 # Intercut
 
-Build, inspect and run FFmpeg pipelines from Python, the `.ff` edit language,
-a CLI or C. Check a graph against the installed FFmpeg build, see which
-source is on screen at any instant and save a reusable JSON plan.
+Intercut is a Python library and command-line tool for writing FFmpeg
+filter graphs. You can describe an edit in a small language called
+[`.ff`](docs/dsl.md) or build the graph in [Python](docs/python.md).
 
-[![The Sun, TESS and Earth at one, two and a half and four seconds in the edit](docs/images/shots.webp)](examples/README.md#one-edit-three-outputs)
+FFmpeg can process several inputs and produce multiple outputs in a
+single pass. As the graph grows, it gets harder to trace the connections
+between filters in a long `-filter_complex` string. With Intercut you can
+name intermediate streams, reuse them across outputs and group related
+steps into functions.
 
-[Watch the five-second edit](examples/README.md#one-edit-three-outputs) made with
-[public-domain NASA footage](docs/space.md). Follow the same shots through a
-[dissolve and wipe](examples/montage.ff), a [four-way mosaic](examples/README.md#build-a-mosaic)
-or a [moving inset](docs/timeline.md#animate-a-layer).
+[Installation](#install--quick-start) · [Graph walkthrough](#picture-in-picture) · [Coding agent results](#how-coding-agents-performed) · [Examples](examples/README.md)
+
+## How it works
+
+![Python, .ff and FFmpeg commands produce one JSON pipeline. Validate it locally, then run it with the FFmpeg CLI or native C backend.](docs/images/pipeline.svg)
+
+Intercut translates a `.ff` program or a Python graph into the same kind
+of [plan](ir/README.md). The plan records the inputs, the connections
+between filters and the streams that go to each output. You can inspect
+it, save it as JSON or [import an existing FFmpeg command](docs/cli.md#from-a-command-to-a-verified-video).
+
+FFmpeg builds differ in which codecs, filters and options they support.
+Intercut reads those definitions from the libraries on your machine so it
+can flag problems before you start a render. You can see the command it
+will run with `intercut compile` or `job.to_shell()` in Python. By default
+Intercut runs the FFmpeg CLI. The [native C backend](ir/README.md#native-execution)
+can also run a subset of graphs.
+
+### How coding agents performed
+
+We asked GPT-6.3 Astra and GPT-6 Luna to write the same six edits in
+`.ff` and as FFmpeg commands. Each model tried each task five times per
+tool, with and without a short syntax reference. We checked the decoded
+frames, timestamps and audio on two sets of clips.
+
+| What the models saw | First attempts that passed with `.ff` | With the FFmpeg CLI |
+| --- | ---: | ---: |
+| Task and a short syntax reference for the assigned tool | 59/60 | 45/60 |
+| Task alone | 0/60 | 42/60 |
+
+On these tasks, the models did better with `.ff` when they had a syntax
+reference. Without it, neither model produced a passing `.ff` program.
+If you're using a coding agent, include a [short example](docs/dsl.md).
+The [study notes](https://github.com/kmatzen/intercut/blob/main/benchmarks/agents/first-attempts.md)
+describe the development build, the six tasks and what happened when
+the models got a chance to fix their mistakes.
+
+### Frame access
+
+You can also read individual frames and their presentation timestamps.
+In Python, [`AsyncVideoReader`](docs/async-video.md) decodes ahead on a
+separate thread while your code processes the current frame. You can
+work with NumPy views on the CPU or pass CUDA frames to CuPy or PyTorch
+using [DLPack](docs/video.md#cuda-dlpack). The CUDA path keeps the pixels
+on the GPU.
+
+In Node and browsers, the [WebAssembly reader](wasm/README.md#asynchronous-frame-inspection)
+can decode in a worker and return RGB bytes and a timestamp for each frame.
 
 ## Install & quick start
 
@@ -68,7 +116,7 @@ python -m examples.multitrack
 intercut timeline --ir build/multitrack/plan.json --probe-inputs --at 0.5
 ```
 
-Open **`build/multitrack/review.html`** to scrub the edit. The
+Open `build/multitrack/review.html` to scrub the edit. The
 [multitrack example](examples/README.md#reorder-audio-tracks) generates
 three seconds of video and two tones without a download. It moves the
 delayed tone to the first audio slot and checks that it still starts
@@ -89,7 +137,7 @@ Play `build/montage/montage.mp4` and open `build/use-cases/storyboard.png`.
 The gallery includes a [two-pass GIF](examples/README.md#choose-an-interface)
 implemented in Python, `.ff`, a shell script and C.
 
-### Start with a working edit
+### Find an example
 
 In a source checkout, run `intercut reference` for a compact, runnable
 language guide. Search the [offline catalog](docs/catalog.md) for programs,
@@ -99,6 +147,73 @@ templates and importable functions. Contributions are welcome.
 intercut catalog --search overlay
 intercut catalog montage --json
 intercut catalog helpers
+```
+
+## Picture in picture
+
+Suppose you have a screen recording (`clip.mp4`, 24 fps) and a webcam
+recording (`camera.mp4`, 30 fps). You want the webcam view in the lower
+right corner, with one output frame for each frame of the screen recording.
+
+Save the following as `inset.ff` alongside the two videos. The first input
+to `overlay` is `screen.v`, so `sync: "primary"` uses the screen recording's
+timestamps.
+
+```ff
+screen = open("clip.mp4")
+camera = open("camera.mp4")
+inset = camera.v |> scale(96, -2)
+picture = overlay(screen.v, inset, x: "W-w-8", y: "H-h-8", sync: "primary")
+picture -> "mix.mkv" { codec("ffv1", media: "video") }
+```
+
+If you're choosing the clips or calculating the layout in Python, you
+can build the same graph directly.
+
+```python
+import intercut as ff
+
+graph = ff.Graph()
+screen = graph.input("clip.mp4")
+camera = graph.input("camera.mp4")
+inset = camera.video.scale(96, -2)
+picture = screen.video.overlay(inset, x="W-w-8", y="H-h-8", sync="primary")
+graph.output("mix.mkv", video=picture, video_codec="ffv1")
+job = graph.to_pipeline()
+print(job.to_shell())
+```
+
+<details>
+<summary>FFmpeg command generated by both examples</summary>
+
+```sh
+ffmpeg -i clip.mp4 -i camera.mp4 \
+  -filter_complex '[1:v:0]scale=96:-2[p0];[0:v:0][p0]overlay=x=W-w-8:y=H-h-8:ts_sync_mode=default[p1];[0:v:0][p1]blend=all_opacity=0:repeatlast=0:eof_action=pass[vout0]' \
+  -map '[vout0]' -c:v ffv1 -enc_time_base:v filter -fps_mode:v passthrough mix.mkv
+```
+
+The final `blend` filter keeps the [screen recording's timestamps](docs/sync.md)
+even if the camera supplies an extra frame at the end. The output contains
+one lossless FFV1 video track and no audio.
+
+</details>
+
+Run these commands from the directory containing the two videos.
+`--probe-inputs` checks that the selected streams exist.
+
+```sh
+intercut check inset.ff --probe-inputs
+intercut compile inset.ff
+intercut run inset.ff --no-overwrite
+```
+
+This Matroska file stores timestamps in milliseconds. At 24 fps the
+second frame falls at 1/24 of a second, which rounds to 42 ms. Allow
+for that rounding when you [compare timestamps](docs/sync.md#check-a-saved-video)
+with the screen recording.
+
+```sh
+intercut verify mix.mkv --reference clip.mp4 --timestamps --tolerance 1/1000
 ```
 
 ## Choose a guide
@@ -145,6 +260,13 @@ and [validate the original input](docs/cli.md) before rendering.
 
 ## Preview an edit
 
+[![The Sun, TESS and Earth at one, two and a half and four seconds in the edit](docs/images/shots.webp)](examples/README.md#one-edit-three-outputs)
+
+[Watch the five-second edit](examples/README.md#one-edit-three-outputs) made with
+[public-domain NASA footage](docs/space.md). Follow the same shots through a
+[dissolve and wipe](examples/montage.ff), a [four-way mosaic](examples/README.md#build-a-mosaic)
+or a [moving inset](docs/timeline.md#animate-a-layer).
+
 From the repository root, inspect the first crossfade without any media files.
 
 ```sh
@@ -190,21 +312,6 @@ Read each bar against the output clock. The second shot starts half a
 second into its source and enters the edit at 1.5 seconds. The
 [timeline guide](docs/timeline.md) shows how to add the thumbnails and
 waveforms above with `--previews` and the [NASA clips](docs/space.md).
-
-## How it works
-
-![Python, .ff and FFmpeg commands produce one JSON pipeline. Validate it locally, then run it with the FFmpeg CLI or native C backend.](docs/images/pipeline.svg)
-
-1. **Build a plan.** Reuse video and audio across branches. Intercut inserts
-   split filters and records stream maps, filters and encoders in the
-   [pipeline IR](ir/README.md).
-2. **Check it locally.** The probe reads option definitions from the installed
-   FFmpeg libraries. Validation checks options and filter graphs. Add
-   `--probe-inputs` to check the actual streams and seek bounds.
-3. **Render and verify.** The CLI backend manages multiple passes, progress
-   and receipts. Use [the native backend](ir/README.md#native-execution)
-   for supported graphs or link the [frame library](docs/native.md)
-   into your application. Use [intercut verify](docs/sync.md#check-a-saved-video) to check the saved file.
 
 ## CI and releases
 
