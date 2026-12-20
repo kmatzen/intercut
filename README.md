@@ -1,15 +1,35 @@
 # Intercut
 
-Build, inspect and run FFmpeg pipelines from Python, the `.ff` edit language,
-a CLI or C. Check a graph against the installed FFmpeg build, see which
-source is on screen at any instant and save a reusable JSON plan.
+**Intercut turns FFmpeg pipelines into typed, reusable plans you can
+validate before rendering.** It keeps the API small by reading
+[option names, types and ranges](ir/README.md#option-types-from-the-local-build)
+directly from the codecs and filters in your installed FFmpeg build.
 
-[![The Sun, TESS and Earth at one, two and a half and four seconds in the edit](docs/images/shots.webp)](examples/README.md#one-edit-three-outputs)
+[Install & quick start](#install--quick-start) · [Preview an edit](#preview-an-edit) · [Examples](examples/README.md)
 
-[Watch the five-second edit](examples/README.md#one-edit-three-outputs) made with
-[public-domain NASA footage](docs/space.md). Follow the same shots through a
-[dissolve and wipe](examples/montage.ff), a [four-way mosaic](examples/README.md#build-a-mosaic)
-or a [moving inset](docs/timeline.md#animate-a-layer).
+## How it works
+
+![Python, .ff and FFmpeg commands produce one JSON pipeline. Validate it locally, then run it with the FFmpeg CLI or native C backend.](docs/images/pipeline.svg)
+
+1. **Build a plan.** Start with [Python](docs/python.md), a [`.ff` program](docs/dsl.md)
+   or an [existing FFmpeg command](docs/cli.md#from-a-command-to-a-verified-video).
+   All three produce a [JSON plan](ir/README.md) you can review, diff and replay.
+2. **Check before encoding.** Catch unavailable encoders and invalid filter
+   options. Add `--probe-inputs` to check stream selections and seek bounds
+   against the actual media.
+3. **Run the plan.** Intercut uses the FFmpeg CLI by default and manages
+   multiple passes, progress and receipts. Supported graphs can also run
+   through the [native C backend](ir/README.md#native-execution).
+   Use [`intercut verify`](docs/sync.md#check-a-saved-video) to check the saved file.
+
+Try the [five-second montage](examples/montage.ff) from a source checkout
+with libx264 and AAC available. These commands check the edit and print the
+FFmpeg command without opening the clips or rendering a frame.
+
+```sh
+intercut check examples/montage.ff
+intercut compile examples/montage.ff
+```
 
 ## Install & quick start
 
@@ -131,6 +151,13 @@ and [validate the original input](docs/cli.md) before rendering.
 
 ## Preview an edit
 
+[![The Sun, TESS and Earth at one, two and a half and four seconds in the edit](docs/images/shots.webp)](examples/README.md#one-edit-three-outputs)
+
+[Watch the five-second edit](examples/README.md#one-edit-three-outputs) made with
+[public-domain NASA footage](docs/space.md). Follow the same shots through a
+[dissolve and wipe](examples/montage.ff), a [four-way mosaic](examples/README.md#build-a-mosaic)
+or a [moving inset](docs/timeline.md#animate-a-layer).
+
 From the repository root, inspect the first crossfade without any media files.
 
 ```sh
@@ -176,21 +203,6 @@ Read each bar against the output clock. The second shot starts half a
 second into its source and enters the edit at 1.5 seconds. The
 [timeline guide](docs/timeline.md) shows how to add the thumbnails and
 waveforms above with `--previews` and the [NASA clips](docs/space.md).
-
-## How it works
-
-![Python, .ff and FFmpeg commands produce one JSON pipeline. Validate it locally, then run it with the FFmpeg CLI or native C backend.](docs/images/pipeline.svg)
-
-1. **Build a plan.** Reuse video and audio across branches. Intercut inserts
-   split filters and records stream maps, filters and encoders in the
-   [pipeline IR](ir/README.md).
-2. **Check it locally.** The probe reads option definitions from the installed
-   FFmpeg libraries. Validation checks options and filter graphs. Add
-   `--probe-inputs` to check the actual streams and seek bounds.
-3. **Render and verify.** The CLI backend manages multiple passes, progress
-   and receipts. Use [the native backend](ir/README.md#native-execution)
-   for supported graphs or link the [frame library](docs/native.md)
-   into your application. Use [intercut verify](docs/sync.md#check-a-saved-video) to check the saved file.
 
 ## CI and releases
 
