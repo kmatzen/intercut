@@ -1,10 +1,9 @@
 """Dependency-free terminal and standalone browser views."""
 
-from fractions import Fraction as F
-from pathlib import Path
-from math import ceil
-from html import escape
 import base64
+from fractions import Fraction as F
+from html import escape
+from pathlib import Path
 
 from ffmpeg_sdk.timeline import _seconds
 
@@ -31,34 +30,41 @@ def _safe(label, ascii):
     return value.encode("ascii", "replace").decode() if ascii else value
 
 
+def _playhead(value):
+    """Keep the selected instant exact even when the ruler uses rounded ticks."""
+    if value.denominator == 1:
+        return str(value)
+    decimal = str(float(value))
+    return decimal if F(decimal) == value else str(value)
+
+
 def terminal(timeline, width, expanded, ascii, at):
-    lines, _ = terminal_rows(timeline, width, expanded, ascii, at)
-    return "\n".join(lines)
-
-
-def terminal_rows(timeline, width, expanded, ascii, at):
-    """Return the text diagram and the row index of each output track."""
     if not 40 <= width <= 500:
         raise ValueError("Timeline width must be between 40 and 500")
     lo, hi = bounds(timeline.tracks)
     size = min(36, width // 3)
     n = width - size - 1
     lines = []
-    headings = []
     block, thin, mark, cursor, branch = (
         ("#", "-", "*", "|", "+") if ascii else ("━", "─", "◆", "│", "├")
     )
     ramp = "._-~^+#@" if ascii else "▁▂▃▄▅▆▇█"
 
+    def edge(t):
+        # Map both sides of a cut to the same column.
+        return round((t - lo) * n / (hi - lo))
+
     def pos(t):
-        return max(0, min(n - 1, int((t - lo) * n / (hi - lo))))
+        return max(0, min(n - 1, edge(t)))
+
+    column = pos(at) if at is not None and lo <= at < hi else None
 
     def row(name, cells):
         label = _safe(name, ascii)
         if len(label) > size:
             label = label[: size - 1] + ("~" if ascii else "…")
-        if lines and at is not None and lo <= at < hi:
-            cells[pos(at)] = cursor
+        if lines and column is not None and cells[column] != "?":
+            cells[column] = cursor
         lines.append(f"{label:<{size}} {''.join(cells)}".rstrip())
 
     def bar(a, b, char):
@@ -66,20 +72,23 @@ def terminal_rows(timeline, width, expanded, ascii, at):
         if b is None:
             cells[pos(a)] = "?"
         elif b > a:
-            for i in range(pos(a), min(n, max(pos(a) + 1, ceil((b - lo) * n / (hi - lo))))):
+            start = pos(a)
+            for i in range(start, min(n, max(start + 1, edge(b)))):
                 cells[i] = char
         return cells
 
     ticks = [" "] * n
     divisions = 4 if n >= 45 else 2
-    for i in range(divisions + 1):
+    # Reserve both endpoint labels before fitting intermediate ticks.
+    for i in (0, divisions, *range(1, divisions)):
         time = lo + (hi - lo) * i / divisions
         text = _seconds(time) + "s"
         start = min(n - len(text), pos(time))
+        if any(c != " " for c in ticks[max(0, start - 1) : start + len(text) + 1]):
+            continue
         ticks[start : start + len(text)] = text
-    row("time" if at is None else "@ " + _seconds(at) + "s", ticks)
+    row("time" if at is None else "@ " + _playhead(at) + "s", ticks)
     for track in timeline.tracks:
-        headings.append(len(lines))
         name = f"{track.media[0].upper()}{track.index} {Path(track.output).name}"
         row(name, bar(track.start or F(0), track.end, block))
         if track.warning:
@@ -139,7 +148,7 @@ def terminal_rows(timeline, width, expanded, ascii, at):
                     row(indent + f"  {layer.node}.{prop}{value}", cells)
         for effect in track.effects:
             row("  " + effect.name, bar(effect.start, effect.end, mark))
-    return lines, headings
+    return "\n".join(lines)
 
 
 def html_view(timeline, svg, at, still):
@@ -148,7 +157,7 @@ def html_view(timeline, svg, at, still):
     if still:
         node, data = still
         payload = base64.b64encode(data).decode()
-        figure = f'<figure><img alt="Selected intermediate" src="data:image/png;base64,{payload}"><figcaption>Fixed snapshot · {escape(node)} at {_seconds(at)} s</figcaption></figure>'
+        figure = f'<figure><img alt="Selected intermediate" src="data:image/png;base64,{payload}"><figcaption>Fixed snapshot · {escape(node)} at {_playhead(at)} s</figcaption></figure>'
     # The JSON is inert even when paths contain HTML end tags.
     data = timeline.to_json().replace("<", "\\u003c")
     return (

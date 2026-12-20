@@ -96,8 +96,7 @@ intercut catalog helpers
 | Import FFmpeg arguments, check a file, run a saved plan or set up editor support | [CLI and language server](docs/cli.md) |
 | Composite different frame rates and assert output PTS | [Overlay clocks and verification](docs/sync.md) |
 | Repair missing stream maps and unavailable encoders | [Structured diagnostics](docs/diagnostics.md) |
-| Scrub a montage, edit parameters or watch a render in a terminal | [Interactive CLI](docs/tui.md) |
-| Follow track timing, inspect frames or change a keyframe | [Timelines and composition](docs/timeline.md) |
+| Print an ASCII timeline, follow filter branches or inspect keyframes | [Timelines and composition](docs/timeline.md) |
 | Read frames, process pixels or work with HDR and CUDA DLPack | [Video sessions](docs/video.md) |
 | Seek and build a contact sheet with an installed library | [C, C++ and Node](docs/native.md) |
 | Inspect local video in a browser | [WebAssembly viewer](wasm/README.md#inspect-a-frame-in-a-browser) |
@@ -132,20 +131,39 @@ and [validate the original input](docs/cli.md) before rendering.
 
 ## Preview an edit
 
-Try these from the repository root without downloading any media.
+From the repository root, inspect the first crossfade without any media files.
+
+```sh
+intercut timeline examples/montage.ff --format ascii --width 72 --at 7/4
+```
+
+```text
+@ 1.75s                  0s          1.25s       2.5s       3.75s     5s
+V0 montage.mp4           ################|##############################
+  in0:v:0 first.mkv      ################|##
+    source 2s
+  in1:v:0 second.mkv                   ##|################
+    source 3/4s
+  in2:v:0 third.mkv                      |           ###################
+  fade                                 **|**
+  wipeleft                               |           *****
+A0 montage.mp4           ################|##############################
+  in3:a:0 music.wav      ################|##############################
+    source 7/4s
+  fade in                **              |
+  fade out                               |                         *****
+```
+
+At `|`, the edit mixes the first shot at 2 seconds with the second at 3/4
+of a second. The music is at 7/4 seconds. Each `#` bar shows a track or
+clip and `*` marks a transition or fade. Use `--expand` to see filter
+branches or `--format json` to query the same instant in a script.
 
 ```sh
 intercut timeline examples/montage.ff -o timeline.svg
 intercut timeline examples/pip_grid.ff --expand --at 1
 intercut timeline examples/animated.ff --at 1.5
 ```
-
-In an interactive terminal, run `intercut tui examples/montage.ff --at 1.75`
-to inspect the first crossfade. Press **x** for the filter branches,
-**2** for the active source clocks and **q** to quit. With local media,
-[press **Shift+P** to preview the composite](docs/tui.md#inspect-the-finished-composition)
-and step through frames with **,** and **.**. Run
-[`intercut tui`](docs/tui.md) without arguments to open the catalog.
 
 [Run an asynchronous edit](docs/async.md), stream CLI progress, or try
 the [browser scrubber](wasm/README.md#try-the-interactive-scrubber).

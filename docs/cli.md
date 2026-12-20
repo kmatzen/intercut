@@ -29,17 +29,21 @@ Use `intercut catalog --search overlay` to find a starting point or
 the [catalog guide](catalog.md) for template parameters, function imports
 and community contributions.
 
-## Explore a program interactively
+## Print a timeline
 
-Run [`intercut tui`](tui.md) to browse the catalog or
-`intercut tui examples/montage.ff --at 1.75` to open an edit. Scrub with
-the arrow keys, inspect source clocks and adjust parameters in memory.
-With local media, press **Shift+P** for the composited picture and use
-**,** and **.** to step through video frames in presentation order.
-Press **?** for help and **q** to quit. Rendering requires confirmation.
+```sh
+intercut timeline examples/montage.ff --format ascii --width 72 --at 7/4
+intercut timeline examples/pip_grid.ff --format ascii --expand > grid.txt
+intercut timeline examples/montage.ff --format json --at 7/4
+```
 
-For a saved pipeline, use `intercut tui --ir preview.json`. For automated
-checks and pipes, use `intercut timeline --ir preview.json --format json`.
+These commands read the program without opening the media or rendering it.
+The first prints a [diagram of the dissolve](../README.md#preview-an-edit).
+The second writes the filter branches to a file. The third returns the
+active clips, source times and effects as JSON. Use `--ir preview.json`
+in place of the program path to inspect a saved plan. Add `--probe-inputs`
+to read timing from local media. See the [timeline guide](timeline.md)
+for track identifiers, keyframes and clock limits.
 
 ## From a command to a verified video
 

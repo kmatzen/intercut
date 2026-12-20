@@ -41,6 +41,17 @@ ffmpeg-sdk = "ffmpeg_sdk.cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["intercut", "ffmpeg_sdk", "runtime", "tools"]
+# Keep the capture fixtures and repository maintenance scripts in the source distribution.
+exclude = [
+    "/runtime/fixtures/",
+    "/tools/byte_identity.py",
+    "/tools/capture_runtime.py",
+    "/tools/check.sh",
+    "/tools/check_*.py",
+    "/tools/fmt_schema.py",
+    "/tools/make_ledger.py",
+    "/tools/write_*.py",
+]
 
 [tool.hatch.build.targets.wheel.force-include]
 "skills/intercut/SKILL.md" = "intercut/SKILL.md"

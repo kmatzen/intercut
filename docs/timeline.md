@@ -110,7 +110,7 @@ explicit bound supplies one. Use explicit stream maps for imported commands.
 ## Inspect a composition in the terminal
 
 ```sh
-intercut timeline examples/montage.ff
+intercut timeline examples/montage.ff --format ascii --width 72 --at 7/4
 intercut timeline examples/pip_grid.ff --expand --width 100 --at 1
 intercut timeline examples/animated.ff --width 80 --at 1.5
 ```
@@ -118,6 +118,13 @@ intercut timeline examples/animated.ff --width 80 --at 1.5
 With no output path the CLI prints text. Use `--format ascii` for logs and
 `--width` for a fixed ruler. Each row uses the same output clock. A vertical
 line marks the playhead. A question mark indicates an unknown boundary.
+
+In the [montage diagram](../README.md#preview-an-edit), `--at 7/4` and
+`--at 1.75` select the same instant. The bars round to whole columns
+and very short clips occupy at least one column. Source times use the
+exact query time. Clips include their start and exclude their end, so
+the opening shot contributes at `1.999999` seconds and drops out at `2`.
+Use `--format json --at 2` to check that boundary in a script.
 
 Expand the grid to follow each input through `xstack`, the overlay and
 concatenation. Brackets identify a filter's zero-based input port.

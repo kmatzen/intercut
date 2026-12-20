@@ -64,8 +64,9 @@ On execution failure inspect `error`, `exit_codes` and `partial` when present.
 Do not remove partial files belonging to the user. Verify the stream layout,
 duration and decoded output before reporting success.
 
-For interactive review, a person can run `intercut tui --ir preview.json`
-in a terminal with curses. Use JSON commands for automation.
+To show a timeline in a terminal or log, use
+`intercut timeline --ir preview.json --format ascii --width 80`.
+Use `--expand` for filter branches and `--at 7/4` for active source times.
 
 For timing checks, use `intercut timeline --ir preview.json --probe-inputs --format json`.
 Times are rational strings in seconds. Inspect each track's warning and null

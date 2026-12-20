@@ -149,6 +149,16 @@ def test_static_type_and_build_surface_errors_report_locations() -> None:
         ffmpeg_sdk.from_dsl('a = open($missing)\na -> "o.mp4" {}\n', source="job.ff")
     assert "job.ff:1:10" in str(missing.value)
 
+    with pytest.raises(ffmpeg_sdk.DSLEvalError, match="division by zero") as arithmetic:
+        ffmpeg_sdk.from_dsl(
+            "param divisor: Int = 2\n"
+            'src = open("input.mkv")\n'
+            'src.v |> scale(640/$divisor, 180) -> "result.mp4" { h264(crf: 18) }\n',
+            params={"divisor": "0"},
+            source="scale.ff",
+        )
+    assert "scale.ff:3:" in str(arithmetic.value)
+
     with pytest.raises(ffmpeg_sdk.DSLTypeError) as t_err:
         ffmpeg_sdk.from_dsl(
             'a = open("a.mp4")\nfn f(x: Video) -> Video { x }\nf(a.a) -> "o.mp4" {}\n',
