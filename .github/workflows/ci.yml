@@ -94,7 +94,9 @@ jobs:
           brew install --build-bottle kmatzen/intercut/intercut
           brew test kmatzen/intercut/intercut
           brew bottle --no-rebuild kmatzen/intercut/intercut
-          bottle=(intercut--*.bottle.tar.gz)
+          bottles=(intercut--*.bottle.tar.gz)
+          test "${#bottles[@]}" -eq 1
+          bottle="${bottles[0]}"
           test -f "$bottle"
           brew uninstall kmatzen/intercut/intercut
           brew install "./$bottle"
