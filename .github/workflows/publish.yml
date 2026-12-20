@@ -1,6 +1,11 @@
 name: Publish Intercut packages
 
 on:
+  pull_request:
+    paths:
+      - '.github/workflows/publish.yml'
+      - '.github/check_registry.py'
+      - '.github/update_formula.py'
   workflow_dispatch:
     inputs:
       tag:
@@ -11,30 +16,52 @@ on:
         description: Destination for the verified release assets
         required: true
         type: choice
-        options: [all, pypi, npm, github]
+        default: check
+        options: [check, public, pypi, npm, github, homebrew, all]
 
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash
+
 concurrency:
-  group: publish-${{ inputs.tag }}
+  group: publish-${{ inputs.tag || github.ref }}
   cancel-in-progress: false
 
 jobs:
   verify:
-    if: github.ref == 'refs/heads/main'
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      pypi: ${{ steps.pypi.outputs.published }}
+      npm: ${{ steps.npm.outputs.published }}
     steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
       - name: Fetch only the published release files and check each digest
+        id: release
         env:
           TAG: ${{ inputs.tag }}
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
         run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            TAG=$(gh release view --json tagName --jq .tagName)
+          fi
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           version=${TAG#v}
+          echo "version=$version" >> "$GITHUB_OUTPUT"
           gh release view "$TAG" --json isDraft,isPrerelease | jq -e '(.isDraft or .isPrerelease) | not'
-          gh release download "$TAG" --dir release
+          gh release download "$TAG" --dir release --pattern SHA256SUMS --pattern WASM-SHA256SUMS \
+            --pattern "intercut-$version-py3-none-any.whl" --pattern "intercut-$version.tar.gz" \
+            --pattern "kmatzen-intercut-$version.tgz" --pattern "intercut-wasm-source-$version.tar.gz"
           cd release
           sha256sum --check --strict SHA256SUMS WASM-SHA256SUMS
           mkdir python js
@@ -45,8 +72,60 @@ jobs:
           mv "intercut-$version-py3-none-any.whl" "intercut-$version.tar.gz" python/
           mv "kmatzen-intercut-$version.tgz" js/
           tar -xOf js/*.tgz package/package.json | jq -e --arg v "$version" \
-            '.name == "@kmatzen/intercut" and .version == $v and .private != true'
+            '.name == "@kmatzen/intercut" and .version == $v and .private != true and
+             .repository.url == "git+https://github.com/kmatzen/intercut.git"'
+      - name: Rehearse public uploads without credentials
+        run: |
+          python3 -m venv "$RUNNER_TEMP/check"
+          "$RUNNER_TEMP/check/bin/pip" install twine
+          "$RUNNER_TEMP/check/bin/twine" check --strict release/python/*
+          npm publish ./release/js/*.tgz --dry-run --offline --access public --ignore-scripts --registry=https://registry.npmjs.org
+      - name: Compare PyPI files with the release
+        id: pypi
+        if: github.event_name == 'pull_request' || contains(fromJSON('["check", "public", "all", "pypi"]'), inputs.registry)
+        run: python3 .github/check_registry.py pypi release/python | tee -a "$GITHUB_OUTPUT"
+      - name: Compare npmjs tarball with the release
+        id: npm
+        if: github.event_name == 'pull_request' || contains(fromJSON('["check", "public", "all", "npm"]'), inputs.registry)
+        run: python3 .github/check_registry.py npm release/js | tee -a "$GITHUB_OUTPUT"
+      - name: Preview the tap update
+        if: github.event_name == 'pull_request' || inputs.registry == 'check'
+        run: |
+          python3 .github/update_formula.py release/python/*.tar.gz
+          git diff -- Formula/intercut.rb
+      - name: Install the matching public Python package in an empty environment
+        if: steps.pypi.outputs.published == 'true'
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        working-directory: ${{ runner.temp }}
+        run: |
+          python3 -m venv python-client
+          python-client/bin/pip install --only-binary=:all: --index-url https://pypi.org/simple "intercut==$VERSION"
+          python-client/bin/pip check
+          python-client/bin/intercut --version | grep -Fx "intercut $VERSION"
+      - name: Install the matching public npm package and load WebAssembly
+        if: steps.npm.outputs.published == 'true'
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        working-directory: ${{ runner.temp }}
+        run: |
+          mkdir node-client
+          cd node-client
+          echo '{"private":true}' > package.json
+          npm install --ignore-scripts --no-fund --no-audit --registry=https://registry.npmjs.org "@kmatzen/intercut@$VERSION"
+          node --input-type=module -e 'import init from "@kmatzen/intercut"; await init()'
+      - name: Summarize the public registry checks
+        env:
+          PYPI: ${{ steps.pypi.outputs.published }}
+          NPM: ${{ steps.npm.outputs.published }}
+        run: |
+          {
+            echo '### Public registry digest checks'
+            echo "- PyPI match: ${PYPI:-unchecked}"
+            echo "- npmjs match: ${NPM:-unchecked}"
+          } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch' && inputs.registry != 'check'
         with:
           name: verified
           path: |
@@ -56,7 +135,9 @@ jobs:
 
   pypi:
     needs: verify
-    if: inputs.registry == 'all' || inputs.registry == 'pypi'
+    if: >-
+      github.event_name == 'workflow_dispatch' && needs.verify.outputs.pypi == 'false' &&
+      contains(fromJSON('["all", "public", "pypi"]'), inputs.registry)
     environment: pypi
     runs-on: ubuntu-latest
     permissions:
@@ -72,7 +153,9 @@ jobs:
 
   npm:
     needs: verify
-    if: inputs.registry == 'all' || inputs.registry == 'npm'
+    if: >-
+      github.event_name == 'workflow_dispatch' && needs.verify.outputs.npm == 'false' &&
+      contains(fromJSON('["all", "public", "npm"]'), inputs.registry)
     environment: npm
     runs-on: ubuntu-latest
     permissions:
@@ -89,11 +172,78 @@ jobs:
       - name: Publish with provenance
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: npm publish ./js/*.tgz --access public --ignore-scripts --provenance
+        run: npm publish ./js/*.tgz --access public --ignore-scripts --provenance --registry=https://registry.npmjs.org
+
+  confirm:
+    needs: [pypi, npm]
+    if: >-
+      !cancelled() && (needs.pypi.result == 'success' || needs.npm.result == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified
+      - name: Verify published digests after registry propagation
+        env:
+          PYPI: ${{ needs.pypi.result }}
+          NPM: ${{ needs.npm.result }}
+        run: |
+          confirm() {
+            for delay in 0 5 15 30 60 120 240; do
+              sleep "$delay"
+              python3 .github/check_registry.py "$1" "$2" --require && return 0
+            done
+            return 1
+          }
+          if [[ "$PYPI" == success ]]; then confirm pypi python; fi
+          if [[ "$NPM" == success ]]; then confirm npm js; fi
+
+  homebrew:
+    needs: verify
+    if: github.event_name == 'workflow_dispatch' && (inputs.registry == 'homebrew' || inputs.registry == 'all')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified
+      - name: Prepare a tap update for review
+        env:
+          TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 .github/update_formula.py python/*.tar.gz
+          if git diff --quiet -- Formula/intercut.rb; then
+            echo "The tap already matches $TAG"
+            exit 0
+          fi
+          branch="homebrew/$TAG"
+          if [[ -n "$(gh pr list --base main --head "$branch" --json number --jq '.[].number')" ]]; then
+            echo "An update from $branch is already open"
+            exit 0
+          fi
+          git switch -c "$branch"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m "Update Homebrew to $TAG" -- Formula/intercut.rb
+          gh auth setup-git
+          git push origin "$branch"
+          gh pr create --base main --head "$branch" --title "Update Homebrew to $TAG" \
+            --body "Use the checked source distribution and SHA-256 from the $TAG GitHub Release."
 
   github:
     needs: verify
-    if: inputs.registry == 'all' || inputs.registry == 'github'
+    if: github.event_name == 'workflow_dispatch' && (inputs.registry == 'all' || inputs.registry == 'github')
     runs-on: ubuntu-latest
     permissions:
       contents: read

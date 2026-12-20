@@ -30,6 +30,7 @@ jobs:
       - run: ruff check --select E9,F63,F7,F82 .
       - run: python -m build
       - run: twine check --strict dist/*
+      - run: python .github/check_package_docs.py dist/*.whl
       - name: Verify release version
         if: github.event_name == 'push' && github.ref_type == 'tag'
         run: |
@@ -44,11 +45,58 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+  wheel:
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        # Native jobs cover 3.10, 3.12 and 3.14.
+        python: ['3.11', '3.13']
+    steps:
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: distributions
+      - name: Install the wheel without a source checkout
+        run: |
+          sha256sum --check --strict SHA256SUMS
+          python -m pip install ./*.whl
+          python -m pip check
+          intercut --version
+          intercut reference --json | jq -e '.reference | length > 0'
+          intercut catalog --json | jq -e '.entries | length > 0'
+
+  homebrew:
+    needs: package
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: distributions
+          path: dist
+      - name: Test the exact source distribution in a disposable tap
+        run: |
+          (cd dist && shasum -a 256 -c SHA256SUMS)
+          brew tap kmatzen/intercut "$GITHUB_WORKSPACE"
+          formula="$(brew --repo kmatzen/intercut)/Formula/intercut.rb"
+          python3 .github/update_formula.py --local dist/intercut-*.tar.gz "$formula"
+          cd "$RUNNER_TEMP"
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install --build-from-source kmatzen/intercut/intercut
+          brew test kmatzen/intercut/intercut
+
   linux:
     needs: package
     runs-on: ubuntu-latest
-    # Use the Docker Official Image on ECR to avoid Docker Hub rate limits on shared runners.
-    container: public.ecr.aws/docker/library/python:3.12-trixie
+    # Use the same official image from Docker Hub on retries if ECR throttles a runner.
+    container: ${{ github.run_attempt == 1 && 'public.ecr.aws/docker/library/python:3.12-trixie' || 'python:3.12-trixie' }}
     env:
       FFIR_TEST_DEVICE: vulkan
     timeout-minutes: 20
@@ -87,6 +135,7 @@ jobs:
           python -m pip install pytest numpy jsonschema
           tools/build_probe.sh
           python tools/make_surface.py
+          python -m pytest -q tests/test_c_backend.py
           python -m pytest -q tests/test_sdk.py tests/test_graph.py tests/test_timeline.py tests/test_probe_viz_lsp.py tests/test_video.py tests/test_application.py tests/test_devices.py tests/test_cuda_dlpack.py tests/test_use_cases.py
           python -m pytest -q tests/test_async_*.py
           python -m pytest -q tests/test_overlay_sync.py tests/test_verify.py tests/test_diagnostics.py
@@ -155,6 +204,10 @@ jobs:
           export PATH="$RUNNER_TEMP/types/node_modules/.bin:$PATH"
           tsc --version
           bash wasm/test-package.sh build/wasm/dist/*.tgz
+      - name: Rehearse the public npm upload without credentials
+        run: |
+          python3 .github/check_package_docs.py build/wasm/dist/*.tgz
+          npm publish ./build/wasm/dist/*.tgz --dry-run --offline --access public --ignore-scripts --registry=https://registry.npmjs.org
       - uses: actions/upload-artifact@v4
         with:
           name: wasm-distributions
@@ -202,7 +255,7 @@ jobs:
         run: bash .github/verify.sh
 
   release:
-    needs: [package, linux, wasm, test]
+    needs: [package, wheel, homebrew, linux, wasm, test]
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     timeout-minutes: 10
