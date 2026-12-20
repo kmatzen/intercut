@@ -36,10 +36,20 @@ Run [`intercut tui`](tui.md) to browse the catalog or
 the arrow keys, inspect source clocks and adjust parameters in memory.
 With local media, press **Shift+P** for the composited picture and use
 **,** and **.** to step through video frames in presentation order.
-Press **?** for help and **q** to quit. Rendering requires confirmation.
+Press **s** to [save a plan or its overrides](tui.md#save-and-replay-changes),
+**?** for help and **q** to quit. Rendering requires confirmation.
 
 For a saved pipeline, use `intercut tui --ir preview.json`. For automated
 checks and pipes, use `intercut timeline --ir preview.json --format json`.
+
+You can pass the same overrides from a script. This example moves an inset
+to x = 240 at local time 1.5 seconds and prints the resulting timeline
+state as JSON. It needs no terminal, media or temporary file.
+
+```sh
+printf '%s\n' '--set=out=take 2.mp4' '--key=n8.x=3/2:240' |
+  intercut timeline examples/animated.ff --edits - --at 1.5 --format json
+```
 
 ## From a command to a verified video
 

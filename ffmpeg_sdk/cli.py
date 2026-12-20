@@ -27,7 +27,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from ffmpeg_sdk import __version__, _catalog, verify_output
+from ffmpeg_sdk import __version__, _catalog, _edits, verify_output
 from ffmpeg_sdk.decompile import decompile_ir
 from ffmpeg_sdk.dsl import DSLEvalError, DSLSyntaxError, load_dsl
 from ffmpeg_sdk.pipeline import Pipeline, ValidationError, capabilities
@@ -188,38 +188,63 @@ def _cmd_check(args: argparse.Namespace) -> int:
     return 0 if report.ok else 1
 
 
+def _edit_args(args: argparse.Namespace) -> tuple[list[str], _edits.Keys]:
+    """Only read literal overrides. Never interpret a file as shell or arbitrary flags."""
+    params, keys = [], []
+    if args.edits is not None:
+        if args.edits == "-":
+            if args.subcommand == "tui":
+                raise ValueError("Use an edits file in the TUI. Stdin is for keyboard input")
+            text = sys.stdin.read()
+        else:
+            text = Path(args.edits).read_text(encoding="utf-8")
+        for i, line in enumerate(text.split("\n"), 1):
+            if not line:
+                continue
+            option, _, item = line.partition("=")
+            if option == "--set" and "=" in item and item.split("=", 1)[0].strip():
+                params.append(item)
+            elif option == "--key":
+                keys.append(item)
+            else:
+                raise ValueError(
+                    f"Line {i}: expected --set=NAME=VALUE or --key=NODE.PROP=TIME:VALUE"
+                )
+    params.extend(args.set or [])
+    keys.extend(args.key or [])
+    return params, dict(map(_edits.parse_key, keys))
+
+
 def _cmd_tui(args: argparse.Namespace) -> int:
     from ffmpeg_sdk._tui import run
 
     if getattr(args, "cmd", None):
         raise ValueError("Use a .ff program or --ir FILE, without trailing arguments")
+    params, keys = _edit_args(args)
     return run(
-        args.file, args.ir, _parse_set_params(args.set), args.probe_inputs, args.at, args.step
+        args.file, args.ir, _parse_set_params(params), args.probe_inputs, args.at, args.step, keys
     )
 
 
 def _cmd_timeline(args: argparse.Namespace) -> int:
-    pipe = _load_pipeline(args.ir, args.cmd, set_items=args.set)
+    params, keys = _edit_args(args)
+    if params and (len(args.cmd) != 1 or not args.cmd[0].endswith(".ff")):
+        raise ValueError("--set requires a .ff file")
+    pipe = _load_pipeline(args.ir, args.cmd, set_items=params)
     if args.output and any(
         Path(args.output).resolve() == Path(f).resolve()
         for f in (args.ir, *args.cmd)
         if f and Path(f).suffix in (".json", ".ff")
     ):
         raise ValueError("Choose an output separate from the source pipeline")
-    if args.key:
-        if not args.save_ir:
-            raise ValueError("Use --save-ir NEW.json to preserve your edit")
-        for item in args.key:
-            target, spec = item.split("=", 1)
-            instant, value = spec.rsplit(":", 1)
-            pipe = pipe.with_keyframe(target, instant, value)
-        pipe.check(raise_on_error=True)
-        if args.output and Path(args.save_ir).resolve() == Path(args.output).resolve():
+    pipe = _edits.apply_keys(pipe, keys)
+    exclusive = bool(args.frame or keys or args.edits or args.save_ir)
+    if args.output and exclusive:
+        output = Path(args.output)
+        if args.save_ir and Path(args.save_ir).resolve() == output.resolve():
             raise ValueError("Choose separate paths for the timeline and pipeline")
-        with open(args.save_ir, "x", encoding="utf-8") as dest:
-            dest.write(pipe.to_json() + "\n")
-    elif args.save_ir:
-        raise ValueError("--save-ir requires --key")
+        if output.exists() or output.is_symlink():
+            raise ValueError(f"Already exists: {output}")
     fmt = (
         args.format
         or (Path(args.output).suffix[1:].lower() if args.output else "")
@@ -231,6 +256,8 @@ def _cmd_timeline(args: argparse.Namespace) -> int:
             raise ValueError("Use --frame NODE --at SECONDS -o NEW.png or NEW.html")
         data = pipe.preview_frame(args.frame, args.at)
         if fmt == "png":
+            if args.save_ir:
+                _edits.save(pipe, Path(args.save_ir))
             with open(args.output, "xb") as dest:
                 dest.write(data)
             return 0
@@ -255,8 +282,10 @@ def _cmd_timeline(args: argparse.Namespace) -> int:
         rendered = timeline.to_html(previews=args.previews, at=args.at or 0, still=still)
     else:
         raise SystemExit("Choose a .txt, .svg, .html or .json output.")
+    if args.save_ir:
+        _edits.save(pipe, Path(args.save_ir))
     if args.output:
-        with open(args.output, "x" if args.frame or args.key else "w", encoding="utf-8") as dest:
+        with open(args.output, "x" if exclusive else "w", encoding="utf-8") as dest:
             dest.write(rendered + "\n")
     else:
         print(rendered)
@@ -428,6 +457,21 @@ def _add_set_arg(p: argparse.ArgumentParser) -> None:
         action="append",
         metavar="KEY=VALUE",
         help="Bind a $KEY parameter inside a .ff file (repeatable)",
+    )
+
+
+def _add_edit_args(p: argparse.ArgumentParser) -> None:
+    _add_set_arg(p)
+    p.add_argument(
+        "--key",
+        action="append",
+        metavar="NODE.PROPERTY=TIME:VALUE",
+        help="Edit an animated value in local seconds (repeatable)",
+    )
+    p.add_argument(
+        "--edits",
+        metavar="FILE",
+        help="Read --set= and --key= lines before inline overrides (timeline accepts - for stdin)",
     )
 
 
@@ -646,15 +690,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--frame", metavar="NODE", help="Render the selected intermediate at --at to a new PNG"
     )
     timeline.add_argument(
-        "--key",
-        action="append",
-        metavar="NODE.PROPERTY=TIME:VALUE",
-        help="Edit an animated value in local seconds",
-    )
-    timeline.add_argument(
         "--save-ir", metavar="NEW.json", help="Save edited pipeline without overwriting"
     )
-    _add_set_arg(timeline)
+    _add_edit_args(timeline)
     timeline.add_argument("cmd", nargs="*")
     timeline.set_defaults(func=_cmd_timeline)
 
@@ -664,7 +702,7 @@ def build_parser() -> argparse.ArgumentParser:
         "file", nargs="?", metavar="FILE.ff", help="Open a program (default: browse catalog)"
     )
     source.add_argument("--ir", metavar="FILE", help="Open a saved pipeline IR")
-    _add_set_arg(tui)
+    _add_edit_args(tui)
     tui.add_argument(
         "--probe-inputs", action="store_true", help="Read input durations for planning"
     )

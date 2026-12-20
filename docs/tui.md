@@ -93,7 +93,11 @@ Use a graph trim or `fps` filter to express timing in the graph. Use
 | **,** and **.** | Step backward or forward by one video picture in the timeline, inspector or composite view. |
 | **p**, **Esc** | Preview the first active unfiltered source or leave a preview. |
 | **Enter**, **Ctrl-U**, **Enter** | Edit a parameter, clear its old value and apply the new one. Use **Esc** to discard. |
-| **d**, **l** | Restore the selected default or reload the file with current overrides. |
+| **d** | Restore the selected parameter's default. |
+| **k** | Insert or replace a key on an animated property at an explicit local time. |
+| **u**, **Ctrl-R** | Undo or redo the last change. |
+| **s** | Save a new `.args` file of overrides or a validated `.json` plan. |
+| **l** | Reload the source, reapply current overrides and clear history. |
 | **r**, **y** | Review output paths and confirm a render. Any other key dismisses the prompt. |
 | **c** | Cancel the active render and wait for its worker to stop. |
 | **?**, **q** | Toggle help or quit. Quitting during a render asks for confirmation. |
@@ -104,12 +108,61 @@ different frames at irregular times. The [timeline](timeline.md) describes
 planned contributions. Use [output verification](sync.md) to check the
 actual timestamps in a render.
 
-Parameter edits use the same values as `--set`. Enter paths without shell
-quotes. A successful edit replans in memory and marks the override with
-`*`. A failed edit leaves the previous plan active. The source stays
-unchanged. Only top-level parameters in the open program are editable.
-Saved IR already has its values bound. Use `intercut timeline --key` to
-[save an edited animation](timeline.md#animate-a-layer).
+## Save and replay changes
+
+Use your text editor to change the structure of a `.ff` program. The TUI
+lets you try the same `--set` and `--key` overrides as the command line.
+It never rewrites the source. Try this example without media.
+
+```sh
+intercut tui examples/animated.ff --at 1.5
+```
+
+1. Press **2** to find the `n8` overlay. Its local clock reads `3/2s`
+   and its animated x position is 432. Press **k**, type
+   `n8.x=3/2:240` and press **Enter**. The inset moves to x = 240.
+   Use the filter's local clock for a key. Trims and speed changes can
+   make that time different from the playhead.
+2. Press **3**, select `$out` and press **Enter**. Use **Ctrl-U**, type
+   `take 2.mp4` without shell quotes and press **Enter**. Try **u** to
+   undo the output change and **Ctrl-R** to redo it.
+3. Press **s**, type `take.args` and press **Enter**. Repeat with
+   `take.json` to save the bound plan as well. Use new paths for each
+   save. Neither action renders media.
+
+The short file contains one literal argument per line. Spaces and equals
+signs in values are preserved. Only `--set=` and `--key=` are accepted.
+The CLI reads these as data and never invokes a shell.
+
+```text
+--set=out=take 2.mp4
+--key=n8.x=3/2:240.0
+```
+
+Reopen the named overrides with the **same source and imports** or pass
+them to a script. For a catalog entry, use `intercut catalog ID > copy.ff`
+with a fresh filename to get its source. Review node IDs after changing
+the graph. A different graph can assign the same ID to another layer.
+
+```sh
+intercut tui examples/animated.ff --edits take.args --at 1.5
+intercut timeline examples/animated.ff --edits take.args --at 1.5 --format json
+intercut timeline --ir take.json --at 1.5 --format json
+intercut check --ir take.json
+```
+
+The last two commands use the frozen plan. A JSON save runs the pipeline
+checks and binds parameter values. You can still adjust animated keys
+with `intercut tui --ir take.json`. [Decompiling the plan](cli.md)
+produces a readable approximation and can lose names, comments, imports,
+functions and keyframe structure. Keep the original program for authoring.
+
+An asterisk in the header means there are changes since opening or saving.
+The Parameters view marks each explicit override with its own asterisk.
+History holds the last 50 successful changes in this session. A failed
+change leaves the current plan and redo history intact. **q** warns about
+unsaved edits. **l** asks before clearing history and reapplying edits to
+the source. Failed reloads and saves keep your changes.
 
 ## Preview and render a GIF
 

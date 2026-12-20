@@ -6,17 +6,30 @@ BGR conventions and view lifetimes. The SDK exposes pixel formats, dimensions,
 strides, timestamps and retained storage. It owns decoding, conversion, encoding
 and validation. The existing pipeline IR remains the serializable job format.
 
+## Scope
+
+Intercut's job is to turn a media description into a reproducible FFmpeg
+pipeline. Each command should do one part well. Keep inspection separate
+from execution, make results usable by the next command, and keep
+diagnostics off machine-readable output.
+
+The [terminal inspector](docs/tui.md) is an optional client of the same API.
+Every change it makes to a plan should be reproducible from a shell without
+opening a terminal UI. Keep source authoring in the user's editor. Project
+management, playback and job scheduling belong in separate tools that
+consume ordinary files or call the SDK.
+
 ## v0.5.0 · Inspect, edit and verify
 
 [Track the release and deferred work in #46](https://github.com/kmatzen/intercut/issues/46).
-The first two items extend the [terminal inspector](docs/tui.md).
-The remaining three are planned follow-ups.
+The first three items extend the terminal inspector. Audio visualization
+and decoded-content assertions are follow-ups.
 
 | Issue | Acceptance check |
 | --- | --- |
 | [#47 Composited previews](https://github.com/kmatzen/intercut/issues/47) | Compare a dissolve, wipe and animated overlay with independently rendered frames. |
 | [#48 Frame navigation](https://github.com/kmatzen/intercut/issues/48) | Step both directions through variable presentation times and compare with sequential decoding. |
-| [#49 Persistent edits](https://github.com/kmatzen/intercut/issues/49) | Undo, redo and reopen an edited project without changing the original. |
+| [#49 Persistent edits](https://github.com/kmatzen/intercut/issues/49) | Undo and redo overrides, then replay them from a shell without changing the source. |
 | [#50 Audio visualization](https://github.com/kmatzen/intercut/issues/50) | Align waveforms, levels and playhead for delayed tracks and fades. |
 | [#51 Content assertions](https://github.com/kmatzen/intercut/issues/51) | Detect incorrect pictures and audio even when timestamps match. |
 

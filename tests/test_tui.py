@@ -84,13 +84,20 @@ def test_parameter_edits_and_reloads_are_atomic(tmp_path):
         await _keys(ui, "ENTER", "\x15", *"256", "ENTER")
         assert ui.params == {"width": "256"}
         path.write_text("oops = ")
-        with pytest.raises(ValueError):
-            await _keys(ui, "l")
-        assert ui.params == {"width": "256"}
-        path.write_text(source.replace("out.gif", "new.gif"))
         await _keys(ui, "l")
+        assert "Unsaved edits" in _screen(ui)
+        with pytest.raises(ValueError):
+            await _keys(ui, "y")
+        assert ui.params == {"width": "256"}
+        path.write_text(source.replace("width", "size"))
+        with pytest.raises(ValueError, match="removed: width"):
+            await _keys(ui, "l", "y")
+        assert ui.params == {"width": "256"} and ui.dirty
+        path.write_text(source.replace("out.gif", "new.gif"))
+        await _keys(ui, "l", "y")
         assert ui.timeline.tracks[0].output == "new.gif"
         assert ui.params == {"width": "256"}
+        assert ui.dirty and not ui.past and not ui.future
 
     asyncio.run(scenario())
 
@@ -131,6 +138,111 @@ def test_saved_ir_and_keyframes(tmp_path):
     path.write_text("{}")
     with pytest.raises(ValueError, match="Invalid pipeline IR"):
         _tui.Studio(ir=path)
+
+
+def test_reopen_named_edits_and_bound_ir(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    source = EXAMPLES / "animated.ff"
+    original = source.read_bytes()
+    ui = _tui.Studio(source, at="1.5")
+
+    async def scenario():
+        await _keys(ui, "k", *"n8.x=00:00:01.500:240", "ENTER")
+        await _keys(ui, "k", *"n7.opacity=7/4:0.25", "ENTER")
+        await _keys(ui, "3", "UP", "ENTER", "\x15", *"take = 2.mp4", "ENTER")
+        assert ui.dirty and "n8.x=3/2:240" in _screen(ui)
+        assert "n8.x=240" in ui.timeline.to_text(at="3/2")
+        await _keys(ui, "s", *"take.args", "ENTER")
+        assert not ui.dirty
+        await _keys(ui, "s", *"take.json", "ENTER")
+        await _keys(ui, "u")
+        assert ui.dirty and not ui.params
+        await _keys(ui, "\x12")
+        assert not ui.dirty
+        assert await ui.key("q", 80, 20)
+
+    asyncio.run(scenario())
+    assert Path("take.args").read_text() == (
+        "--set=out=take = 2.mp4\n--key=n8.x=3/2:240.0\n--key=n7.opacity=7/4:0.25\n"
+    )
+
+    # Stop at the terminal boundary, after parsing the actual CLI flags.
+    def reopen(*args):
+        replay = _tui.Studio(*args)
+        assert replay.params == ui.params and replay.keys == ui.keys
+        assert not replay.dirty and not replay.past
+        assert replay.timeline == ui.timeline
+        assert replay.pipe.to_argv() == ui.pipe.to_argv()
+        return 0
+
+    monkeypatch.setattr(_tui, "run", reopen)
+    assert main(["tui", str(source), "--edits", "take.args", "--at", "3/2"]) == 0
+    bound = _tui.Studio(ir="take.json")
+    assert bound.timeline == ui.timeline and not bound.fields
+    assert bound.timeline.at("7/4") == ui.timeline.at("7/4")
+    assert bound.pipe.to_ir() == ui.pipe.to_ir()
+    assert source.read_bytes() == original
+    assert {p.name for p in tmp_path.iterdir()} == {"take.json", "take.args"}
+
+
+def test_undo_and_redo_are_transactional(tmp_path):
+    path = tmp_path / "test.ff"
+    path.write_bytes((EXAMPLES / "animated.ff").read_bytes())
+    ui = _tui.Studio(path, at="1.5")
+    original = ui.pipe
+
+    async def scenario():
+        await _keys(ui, "k", *"n8.x=1.5:240", "ENTER")
+        changed = ui.pipe
+        ui.times = (F(0), F(1))
+        await _keys(ui, "q")
+        assert "Discard unsaved" in _screen(ui)
+        await _keys(ui, "n", "l", "ESC")
+        assert ui.pipe is changed
+        path.write_text("bad syntax =")
+        with pytest.raises(ValueError):
+            await _keys(ui, "l", "y")
+        assert ui.pipe is changed and ui.dirty
+        await _keys(ui, "u")
+        assert ui.pipe is original and not ui.dirty and not ui.times
+        for item in ("n8.x=240", "n7.opacity=1:2", "n8.x=1/0:1", "n8.x=1:nan", "n0.x=1:2"):
+            with pytest.raises(ValueError):
+                await _keys(ui, "k", *item, "ENTER")
+        assert ui.pipe is original and not ui.dirty
+        await _keys(ui, "\x12")
+        assert ui.pipe is changed and ui.dirty
+        await _keys(ui, "u", "k", *"n8.x=1.5:120", "ENTER", "\x12")
+        assert "Nothing to redo" in _screen(ui)
+        assert "n8.x=120" in ui.timeline.to_text(at="3/2")
+        await _keys(ui, "q")
+        assert await ui.key("y", 80, 20)
+
+    asyncio.run(scenario())
+
+
+def test_failed_saves_preserve_state_and_files(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    ui = _tui.Studio(EXAMPLES / "animated.ff")
+    ui.edit("input.json")
+    Path("keep.args").write_text("unchanged")
+    Path("link.json").symlink_to("missing")
+
+    async def save(name):
+        await _keys(ui, "s", *name, "ENTER")
+
+    for name in ("keep.args", "link.json", "input.json", "source.ff"):
+        with pytest.raises((FileExistsError, ValueError)):
+            asyncio.run(save(name))
+        assert ui.dirty
+
+    def reject(**kwargs):
+        raise ValueError("preflight failed")
+
+    monkeypatch.setattr(ui.pipe, "check", reject)
+    with pytest.raises(ValueError, match="preflight failed"):
+        asyncio.run(save("bad.json"))
+    assert ui.dirty and Path("keep.args").read_text() == "unchanged"
+    assert {p.name for p in tmp_path.iterdir()} == {"keep.args", "link.json"}
 
 
 def test_preview_dismiss_and_render_confirmation(tmp_path, monkeypatch):

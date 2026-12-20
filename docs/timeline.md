@@ -221,10 +221,15 @@ instant corresponds to the original exclusive end. Use a frame preview
 to check discrete frame selection.
 
 The edit targets an existing animated property and inserts or replaces
-a key at a **local** time. Repeat `--key` for additional changes. The CLI
-validates the resulting pipeline and requires a new IR path. The source
-file stays unchanged. Node IDs belong to one compiled pipeline. Read
-them again after structural changes.
+a key at a **local** time. Repeat `--key` for additional changes. Inspect
+the result on stdout or add `--save-ir NEW.json` to validate and save the
+bound pipeline. The source file stays unchanged. Node IDs belong to one
+compiled pipeline. Read them again after structural changes.
+
+Use [`--edits FILE`](tui.md#save-and-replay-changes) to replay literal
+`--set=` and `--key=` arguments. Use [`--edits -`](cli.md#explore-a-program-interactively)
+to read the lines from stdin. An explicit `--set` or `--key` wins over the
+file for the same name or the same property and local time.
 
 ```python
 import intercut as ff

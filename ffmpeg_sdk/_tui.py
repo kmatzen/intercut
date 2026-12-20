@@ -7,10 +7,11 @@ import os
 import sys
 import textwrap
 from bisect import bisect_left, bisect_right
+from collections import deque
 from contextlib import suppress
 from pathlib import Path
 
-from ffmpeg_sdk import _catalog, dsl
+from ffmpeg_sdk import _catalog, _edits, dsl
 from ffmpeg_sdk._tui_frames import composite, index_frames
 from ffmpeg_sdk._tui_preview import preview
 from ffmpeg_sdk._tui_render import RenderController, targets
@@ -19,6 +20,11 @@ from ffmpeg_sdk.timeline import _time
 from ffmpeg_sdk.timeline_views import _safe, bounds, terminal_rows
 
 _TABS = ("Timeline", "Streams", "Parameters", "Render")
+_INPUTS = {
+    "go": "Go to",
+    "key": "NODE.PROP=LOCAL_TIME:VALUE",
+    "save": "New .json plan or .args flags",
+}
 _HELP = """1-4 / Tab    Switch views
 Up / Down    Select a track or parameter
 Left / Right Scrub by the --step interval
@@ -30,13 +36,16 @@ P            Preview the selected output after video filters
 p            Preview the first active video source, unfiltered
 Enter        Edit a parameter in memory. Ctrl-U clears the field.
 d            Restore the selected parameter's declared default
-l            Reload the program and retain overrides
+k            Set a local key, e.g. n8.x=3/2:240
+u / Ctrl-R   Undo / redo a change
+s            Save a new .json plan or .args overrides
+l            Reload and reapply overrides, clearing history
 PgUp / PgDn  Scroll the current view
 r            Review destinations before rendering
 c            Cancel the active render
 Esc          Dismiss a prompt or preview
 ?            Toggle this guide
-q            Quit (asks before stopping a render)"""
+q            Quit (asks about unsaved edits or active renders)"""
 
 
 def _instant(text):
@@ -55,12 +64,16 @@ def _wrap(text, width):
 class Studio:
     """Keep the program and the last successfully planned timeline together."""
 
-    def __init__(self, file=None, ir=None, params=None, probe=False, at="0", step="0.25"):
+    def __init__(
+        self, file=None, ir=None, params=None, probe=False, at="0", step="0.25", keys=None
+    ):
         self.at, self.step = _instant(at), _instant(step)
         if self.step <= 0:
             raise ValueError("--step must be positive")
         if params and not file:
             raise ValueError("--set requires a .ff file")
+        if keys and not (file or ir):
+            raise ValueError("--key requires a .ff file or --ir")
         self.path = Path(file or ir).resolve() if file or ir else None
         self.ir, self.probe = bool(ir), probe
         self.tab = self.track = self.param = self.choice = 0
@@ -73,10 +86,13 @@ class Studio:
         self.steps = []
         self.times = ()
         self.job = RenderController()
-        self.catalog = []
+        self.past, self.future = deque(maxlen=50), deque(maxlen=50)
+        self.params, self.keys = dict(params or {}), dict(keys or {})
+        self.saved = (self.params, self.keys)
+        self.catalog, self.fields = [], []
         self.name = self.path.name if self.path else "Catalog"
         if self.path:
-            self.load(params or {})
+            self.load()
         else:
             self.catalog = [
                 (entry, source)
@@ -84,9 +100,24 @@ class Studio:
                 if entry["kind"] != "macro"
             ]
 
-    def load(self, params, source=None, name=None):
+    @property
+    def dirty(self):
+        return (self.params, self.keys) != self.saved
+
+    def _idle(self):
         if self.job.busy:
             raise ValueError("Wait for the render or press c to cancel it")
+
+    def _parse(self, source, name, params):
+        return dsl.parse_dsl(
+            source,
+            params=params,
+            base_dir=self.path.parent if self.path else None,
+            source=str(self.path or name),
+        )
+
+    def load(self, source=None, name=None):
+        self._idle()
         name = name or self.name
         fields = []
         if self.ir:
@@ -103,27 +134,51 @@ class Studio:
             if source is None:
                 source = self.path.read_text(encoding="utf-8") if self.path else self.source
             label = str(self.path or name)
-            pipe = dsl.parse_dsl(
-                source,
-                params=params,
-                base_dir=self.path.parent if self.path else None,
-                source=label,
-            )
+            pipe = self._parse(source, name, self.params)
             # Read the declarations without evaluating or probing the inputs again.
             stmts = dsl._Parser(dsl.tokenize(source, source=label), source=label).parse_program()
             fields = [s for s in stmts if isinstance(s, dsl.ParamStmt)]
+            previous = {f.name for f in self.fields}
+            missing = (previous & self.params.keys()) - {f.name for f in fields}
+            if missing:
+                raise ValueError(f"Overridden parameter removed: {min(missing)}")
+        self._plan(_edits.apply_keys(pipe, self.keys), self.params, self.keys, reload=True)
+        self.fields, self.source, self.name = fields, source, name
+        self.param = min(self.param, max(0, len(fields) - 1))
+        self.catalog = []
+
+    def _snapshot(self):
+        # A change replaces these objects. Undo must not re-read imports or media.
+        return self.pipe, self.timeline, self.params, self.keys
+
+    def _plan(self, pipe, params, keys, *, reload=False):
         timeline = pipe.to_timeline(probe_inputs=self.probe)
         if not timeline.tracks:
             raise ValueError("The program has no timeline tracks")
-        self.pipe, self.timeline = pipe, timeline
-        self.fields, self.params, self.source, self.name = fields, params, source, name
-        self.track = min(self.track, len(timeline.tracks) - 1)
-        self.param = min(self.param, max(0, len(fields) - 1))
+        if reload:
+            self.past.clear()
+        else:
+            self.past.append(self._snapshot())
+        self.future.clear()
+        self._activate((pipe, timeline, params, keys))
+
+    def _activate(self, state):
+        self.pipe, self.timeline, self.params, self.keys = state
+        self.track = min(self.track, len(self.timeline.tracks) - 1)
         self.job = RenderController()
         self.command = None
         self.times = ()
-        self.catalog = []
         self.scroll = None
+
+    def _history(self, undo):
+        self._idle()
+        src, dst = (self.past, self.future) if undo else (self.future, self.past)
+        if not src:
+            self.message = "Nothing to undo" if undo else "Nothing to redo"
+            return
+        dst.append(self._snapshot())
+        self._activate(src.pop())
+        self.message = "Undone" if undo else "Redone"
 
     def value(self, field):
         if field.name in self.params:
@@ -133,14 +188,35 @@ class Studio:
         return "" if field.default is None else "(expression)"
 
     def edit(self, value):
+        self._idle()
         field = self.fields[self.param]
         params = self.params.copy()
         if value is None:
             params.pop(field.name, None)
         else:
             params[field.name] = value
-        self.load(params, self.source)
+        if params == self.params:
+            return
+        pipe = self._parse(self.source, self.name, params)
+        self._plan(_edits.apply_keys(pipe, self.keys), params, self.keys)
         self.message = f"Replanned with ${field.name} = {self.value(field)}"
+
+    def _keyframe(self, item):
+        self._idle()
+        point, value = _edits.parse_key(item)
+        if self.keys.get(point) == value:
+            return
+        pipe = self.pipe.with_keyframe(*point, value)
+        self._plan(pipe, self.params, {**self.keys, point: value})
+        self.message = f"{point[0]} = {value} at local {point[1]}s"
+
+    def _save(self, path):
+        if path.suffix not in (".json", ".args"):
+            raise ValueError("Choose a new .json plan or .args file")
+        flags = _edits.arguments(self.params, self.keys) if path.suffix == ".args" else None
+        _edits.save(self.pipe, path, flags=flags)
+        self.saved = self.params, self.keys
+        self.message = f"Saved {path}"
 
     def _scrub(self, key):
         lo, hi = bounds(self.timeline.tracks)
@@ -169,6 +245,10 @@ class Studio:
             mode, self.prompt = self.prompt, ""
             if mode == "go":
                 self.at = _instant(self.buffer)
+            elif mode == "key":
+                self._keyframe(self.buffer)
+            elif mode == "save":
+                self._save(Path(self.buffer))
             else:
                 self.edit(self.buffer)
         elif key == "BACKSPACE":
@@ -228,7 +308,7 @@ class Studio:
     async def key(self, key, width, height):
         """Return True to exit. All other transitions stay in the event loop."""
         self.message = ""
-        if self.prompt in ("go", "edit"):
+        if self.prompt in _INPUTS or self.prompt == "edit":
             self._input(key)
             return
         if self.prompt:
@@ -236,10 +316,14 @@ class Studio:
             if key == "y":
                 if mode == "quit":
                     return True
-                self.job.start(self.pipe)
+                if mode == "reload":
+                    self.load()
+                    self.message = "Reloaded with current overrides"
+                elif mode == "render":
+                    self.job.start(self.pipe)
             return
         if key == "q":
-            if self.job.busy:
+            if self.job.busy or self.dirty:
                 self.prompt = "quit"
                 return
             return True
@@ -271,7 +355,7 @@ class Studio:
                 self.scroll = None
             elif key == "ENTER":
                 entry, source = self.catalog[self.choice]
-                self.load({}, source, entry["file"])
+                self.load(source, entry["file"])
         elif key in ("1", "2", "3", "4", "TAB"):
             self.tab = (self.tab + 1) % 4 if key == "TAB" else int(key) - 1
             self.scroll = None
@@ -306,8 +390,16 @@ class Studio:
             track = self.timeline.tracks[self.track]
             self.still = asyncio.create_task(preview(self.pipe, track, self.at, width, height - 1))
         elif key == "l":
-            self.load(self.params)
-            self.message = "Reloaded"
+            self._idle()
+            if self.dirty or self.keys or self.past or self.future:
+                self.prompt = "reload"
+            else:
+                self.load()
+                self.message = "Reloaded"
+        elif key in ("u", "\x12"):
+            self._history(key == "u")
+        elif key in ("s", "k"):
+            self.prompt, self.buffer = ("save" if key == "s" else "key"), ""
         elif self.tab == 2 and self.fields and key == "ENTER":
             self.prompt, self.buffer = "edit", self.value(self.fields[self.param])
         elif self.tab == 2 and self.fields and key == "d":
@@ -412,13 +504,17 @@ class Studio:
         if self.tab == 1:
             return self._streams(width)
         if self.tab == 2:
-            rows = [("Parameters     * override in memory", "label")]
+            rows = [("Parameters     * override", "label")]
             for i, f in enumerate(self.fields):
                 flag = "*" if f.name in self.params else " "
                 text = f"{flag} ${f.name:<16} {f.type_name or '-':<9} {self.value(f)}"
                 rows.append((text, "selected" if i == self.param else ""))
             if not self.fields:
                 rows.append(("No top-level parameters in this plan", ""))
+            if self.keys:
+                rows += [("", ""), ("Key overrides (local time)", "label")]
+                for (target, time), value in self.keys.items():
+                    rows.append((f"  {target}={time}:{value}", "accent"))
             return rows, self.param + 1
         return self._render(width)
 
@@ -426,7 +522,15 @@ class Studio:
         if self.prompt == "render":
             return "y render    any other key cancels"
         if self.prompt == "quit":
+            if self.dirty:
+                return (
+                    "Discard edits, stop render? [y/N]"
+                    if self.job.busy
+                    else "Discard unsaved edits and quit? [y/N]"
+                )
             return "Cancel the render and quit?  [y/N]"
+        if self.prompt == "reload":
+            return "Reload and reapply edits? [y/N]"
         if self.prompt:
             return "Enter apply    Esc discard    Ctrl-U clear"
         if self.help:
@@ -440,7 +544,7 @@ class Studio:
         hints = (
             "P composite  p source  , . frame  g go to  x expand",
             "P composite  p source  , . frame  g go to",
-            "Up/Down select   Enter edit   d reset",
+            "Enter edit  d reset  k key  u undo  ^R redo  s save",
             "PgUp/PgDn scroll",
         )
         render = "c cancel" if self.job.busy else "r render"
@@ -448,7 +552,7 @@ class Studio:
 
     def lines(self, width, height, ascii=False):
         """Lay out the viewport, leaving room for the header and shortcut bar."""
-        title = f" INTERCUT   {self.name}"
+        title = f" INTERCUT{' *' if self.dirty else ''}   {self.name}"
         clock = "" if self.catalog else f"{self.at}s   {self.job.state.upper()} "
         yield title[: width - len(clock) - 1].ljust(max(0, width - len(clock))) + clock, "bar"
         tabs = " ".join(
@@ -471,8 +575,10 @@ class Studio:
         for _ in range(max(0, height - len(rows))):
             yield "", ""
         note = self.message or self.job.message
-        if self.prompt in ("go", "edit"):
-            name = "Go to" if self.prompt == "go" else "$" + self.fields[self.param].name
+        if self.prompt == "reload":
+            note = ("Unsaved edits. " if self.dirty else "") + "Undo history will clear."
+        elif self.prompt in _INPUTS or self.prompt == "edit":
+            name = _INPUTS.get(self.prompt) or "$" + self.fields[self.param].name
             note = f"{name} > {self.buffer}_"[-width:]
         elif not note and not self.catalog:
             track = self.timeline.tracks[self.track]
@@ -542,7 +648,9 @@ async def _loop(screen, curses, studio):
                 frame = state
                 if small:
                     message = "Resize to 42 x 9"
-                    if studio.job.busy:
+                    if studio.prompt == "quit":
+                        message = studio.footer()
+                    elif studio.job.busy:
                         message += " (c cancels)"
                     else:
                         message += " or q to quit"
@@ -566,8 +674,11 @@ async def _loop(screen, curses, studio):
             if code == curses.KEY_RESIZE:
                 continue
             if small:
-                if code == "q" and not studio.job.busy:
-                    break
+                if studio.prompt == "quit" or (code == "q" and not studio.job.busy):
+                    if studio.prompt != "quit":
+                        studio.prompt = ""
+                    if await studio.key(code, width, height):
+                        break
                 if code == "c":
                     studio.job.cancel()
                 continue
@@ -583,14 +694,14 @@ async def _loop(screen, curses, studio):
         await studio.close()
 
 
-def run(file, ir, params, probe, at, step):
+def run(file, ir, params, probe, at, step, keys=None):
     if not sys.stdin.isatty() or not sys.stdout.isatty() or os.getenv("TERM") == "dumb":
         raise ValueError("Use an interactive terminal, or 'intercut timeline' for text and JSON")
     try:
         import curses
     except ImportError as exc:
         raise RuntimeError("Requires Python curses support. Try 'intercut timeline'.") from exc
-    studio = Studio(file, ir, params, probe, at, step)
+    studio = Studio(file, ir, params, probe, at, step, keys)
     try:
         curses.wrapper(lambda screen: asyncio.run(_loop(screen, curses, studio)))
     except curses.error as exc:

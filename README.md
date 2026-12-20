@@ -146,6 +146,9 @@ to inspect the first crossfade. Press **x** for the filter branches,
 [press **Shift+P** to preview the composite](docs/tui.md#inspect-the-finished-composition)
 and step through frames with **,** and **.**. Run
 [`intercut tui`](docs/tui.md) without arguments to open the catalog.
+Press **s** to [save the plan or its arguments](docs/tui.md#save-and-replay-changes).
+You can replay the arguments with `intercut timeline` and run a validated
+JSON plan with `intercut run --ir`.
 
 [Run an asynchronous edit](docs/async.md), stream CLI progress, or try
 the [browser scrubber](wasm/README.md#try-the-interactive-scrubber).
