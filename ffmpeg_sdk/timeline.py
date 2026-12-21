@@ -13,6 +13,7 @@ from functools import lru_cache
 from html import escape
 from pathlib import Path
 
+from ffmpeg_sdk._engine import require_ir_version
 from ffmpeg_sdk._sync import primary_overlays
 from ffmpeg_sdk.keyframes import Keyframes, bind
 
@@ -516,6 +517,7 @@ def _sources(output, graphs, info):
 def plan(ir, probe_inputs=False):
     from ffmpeg_sdk.pipeline import probe_media
 
+    require_ir_version(ir)
     inputs = {i["id"]: i for i in ir["inputs"]}
     info = {}
     if probe_inputs:

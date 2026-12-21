@@ -807,7 +807,7 @@ def main(argv: list[str] | None = None) -> int:
             "compile",
             "doctor",
         ):
-            if isinstance(exc, (DSLSyntaxError, DSLEvalError)):
+            if isinstance(exc, ValueError):
                 raise SystemExit(str(exc)) from exc
             raise
         print(

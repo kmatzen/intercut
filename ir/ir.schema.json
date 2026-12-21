@@ -1,61 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/kmatzen/ffmpeg-sdk/1.1.0/ir.schema.json",
+  "$id": "https://github.com/kmatzen/intercut/1.0.0/ir.schema.json",
   "title": "FFmpeg Pipeline IR",
-  "description": "The 1.0.0 file graph compiles to FFmpeg argv or libav calls. The 1.1.0 application tree binds named callbacks at execution in the host.",
+  "description": "A serializable FFmpeg pipeline with inputs, optional filter graphs and outputs.",
   "type": "object",
-  "required": ["ir_version"],
-  "if": {
-    "required": ["application"]
-  },
-  "then": {
-    "properties": {
-      "ir_version": { "const": "1.1.0" }
-    },
-    "propertyNames": {
-      "enum": ["ir_version", "application", "title", "notes"]
-    }
-  },
-  "else": {
-    "required": ["inputs", "outputs"],
-    "properties": {
-      "ir_version": { "const": "1.0.0" }
-    }
-  },
+  "required": ["ir_version", "inputs", "outputs"],
   "additionalProperties": false,
   "properties": {
-    "application": {
-      "description": "Synchronous application tree in execution order. Bind names at runtime.",
-      "type": "array",
-      "minItems": 2,
-      "prefixItems": [
-        {
-          "type": "object",
-          "required": ["kind", "name"],
-          "additionalProperties": false,
-          "properties": {
-            "kind": { "const": "source" },
-            "name": { "$ref": "#/$defs/binding" }
-          }
-        }
-      ],
-      "items": {
-        "type": "object",
-        "required": ["kind", "name", "from"],
-        "additionalProperties": false,
-        "properties": {
-          "kind": {
-            "enum": ["transform", "sink"]
-          },
-          "name": { "$ref": "#/$defs/binding" },
-          "from": { "$ref": "#/$defs/binding" }
-        }
-      }
-    },
-    "ir_version": {
-      "enum": ["1.0.0", "1.1.0"],
-      "description": "IR contract version. A reader that does not implement this exact major version must refuse the document, not guess."
-    },
+    "ir_version": { "const": "1.0.0", "description": "Readers must support this exact IR version." },
     "title": { "type": "string", "maxLength": 200, "description": "Human label. It is data: it lands in the run receipt, so a receipt says what produced it." },
     "generator": {
       "type": "object",
@@ -164,7 +116,6 @@
     "notes": { "type": "string", "maxLength": 4096, "description": "Human comment. Never affects compilation." }
   },
   "$defs": {
-    "binding": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*(?![\\s\\S])", "maxLength": 128 },
     "time": {
       "description": "ffmpeg time syntax: seconds as a number, a rational string, hh:mm:ss[.mmm], or a value with a unit suffix.",
       "anyOf": [

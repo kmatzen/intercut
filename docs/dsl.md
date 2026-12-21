@@ -101,4 +101,4 @@ files, especially when branching on `.has_audio` or `.has_video`.
 | Move and fade a layer | [Animate position and opacity](../examples/animated.ff) with `keyframes`, then [inspect the values between keys](timeline.md#animate-a-layer). |
 | Crossfade three shots | [Normalize the shots](../examples/montage.ff) before `xfade`. The second transition's offset is measured from the start of the combined edit. |
 | Encode a GIF | [Reuse one prepared stream](../examples/palette_gif.ff) for palette generation and encoding, or [share preparation](../examples/gif/prepare.ff) between [two passes](../examples/gif/run.sh). |
-| Process frames in Python | [Name external callbacks](../examples/application.ff) in the edit and [bind them with `run_application`](video.md#application-pipelines). |
+| Read frames in Python | Open the source or the rendered file with [`AsyncVideoReader`](async-video.md) and process frames with `async for`. |

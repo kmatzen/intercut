@@ -1,16 +1,18 @@
 """Smoke test the installed wheel without extras or the source tree."""
 
+import asyncio
 import importlib.util
 import json
 import subprocess
 import sys
 import tempfile
+from fractions import Fraction
 from importlib.metadata import distribution
 from pathlib import Path
 
 import ffmpeg_sdk
 import intercut
-from ffmpeg_sdk import MediaSample, VideoReader, VideoWriter, device_types, from_dsl
+from ffmpeg_sdk import AsyncVideoReader, VideoReader, VideoWriter, device_types
 
 assert intercut.__version__ == ffmpeg_sdk.__version__
 package = distribution("intercut")
@@ -61,7 +63,8 @@ with tempfile.TemporaryDirectory() as tmp:
         assert reader.device == "cpu"
         assert [frame.download().to_bytes() for frame in reader] == [pixels, pixels]
 
-samples = []
-job = from_dsl('external_source("read") |> external_sink("write")')
-job.run_application({"read": lambda: [MediaSample(b"rgb", None)], "write": samples.append})
-assert samples == [MediaSample(b"rgb", None)]
+    async def read_frames():
+        async with AsyncVideoReader(target, prefetch=1) as reader:
+            return [(frame.timestamp, frame.to_bytes()) async for frame in reader]
+
+    assert asyncio.run(read_frames()) == [(0, pixels), (Fraction(1, 25), pixels)]

@@ -58,24 +58,6 @@ def cross_ref_checks(doc: dict) -> list[str]:
     """The constraints JSON Schema cannot state: id uniqueness, link
     resolution, and that a stream's graph pad is a pad the graph exports."""
     bad: list[str] = []
-    if "application" in doc:
-        seen, producers, unused = set(), set(), set()
-        for node in doc["application"]:
-            name = node["name"]
-            if name in seen:
-                bad.append(f"application: duplicate binding {name!r}")
-            seen.add(name)
-            if node["kind"] != "source":
-                parent = node["from"]
-                if parent not in producers:
-                    bad.append(f"application: {name!r} needs an earlier source or transform {parent!r}")
-                unused.discard(parent)
-            if node["kind"] != "sink":
-                producers.add(name)
-                unused.add(name)
-        if unused:
-            bad.append(f"application: unconnected nodes {sorted(unused)}")
-        return bad
     input_ids = [i["id"] for i in doc.get("inputs", [])]
     if len(input_ids) != len(set(input_ids)):
         bad.append(f"inputs: id reused among {input_ids}")

@@ -193,27 +193,20 @@ def cuda(src, out):
 
 
 def mask(src, out):
-    """Cover a fixed lower third while the native encoder handles timing and audio."""
-
-    def cover(sample):
-        pixels = np.frombuffer(sample.data, np.uint8).reshape(sample.height, sample.width, 3)
-        edited = pixels.copy()
-        edited[2 * sample.height // 3 :] = 0
-        return edited.tobytes()
-
-    job = ff.transcode(
-        src,
-        out / "masked.mkv",
+    """Cover the lower third in FFmpeg and keep the first audio track if present."""
+    dest = out / "masked.mkv"
+    graph = ff.Graph()
+    source = graph.input(src)
+    covered = source.video.filter("drawbox", y="ih*2/3", h="ih", color="black", t="fill")
+    graph.output(
+        dest,
+        video=covered,
         video_codec="ffv1",
-        crf=None,
-        audio_codec="pcm_s16le" if has_audio(src) else None,
-        audio_bitrate=None,
+        audio=source.audio if has_audio(src) else None,
+        audio_codec="pcm_s16le",
     )
-    app = ff.from_dsl(
-        'external_source("video") |> external_transform("cover") |> external_sink("encode")'
-    )
-    result = job.run_filtered(app, {"cover": cover}, sink="encode")
-    return {"frames": result.video}
+    graph.to_pipeline().run(backend="libav", overwrite=False, raise_on_error=True)
+    return {"bytes": dest.stat().st_size}
 
 
 def lossless(src, out):

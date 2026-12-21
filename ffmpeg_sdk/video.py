@@ -623,7 +623,7 @@ class VideoWriter:
         dtype = _FORMATS[self.format]
         self.write(colors._quantize(encoded, dtype, dither))
 
-    def consume(self, frames, transform=None):
-        """Synchronous processing with one frame in flight and writer backpressure."""
+    def consume(self, frames):
+        """Write each frame from a synchronous iterable in order."""
         for frame in frames:
-            self.write(transform(frame) if transform else frame)
+            self.write(frame)

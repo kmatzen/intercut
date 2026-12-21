@@ -1258,9 +1258,13 @@ def emit_written(written: list[dict]) -> list[str]:
     return out
 
 
+def require_ir_version(ir: dict) -> None:
+    if ir.get("ir_version") != "1.0.0":
+        raise ValueError(f"Unsupported IR version {ir.get('ir_version')!r}. Expected 1.0.0.")
+
+
 def emit(ir: dict) -> list[str]:
-    if "application" in ir:
-        raise ValueError("Application nodes require Pipeline.run_application(bindings)")
+    require_ir_version(ir)
     out: list[str] = []
     raw_argv = ir.get("raw_argv") or {}
     out += list(raw_argv.get("pre") or [])

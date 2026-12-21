@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from ffmpeg_sdk._engine import require_ir_version
 from ffmpeg_sdk._sync import primary_overlays
 from ffmpeg_sdk.dsl import CODEC_ALIASES
 from ffmpeg_sdk.pipeline import Pipeline
@@ -425,19 +426,11 @@ def _decompile_graph(
 
 def decompile_ir(ir: dict[str, Any]) -> str:
     """Decompile a Pipeline IR dictionary into readable `.ff` source code."""
+    require_ir_version(ir)
     lines: list[str] = []
     if ir.get("title"):
         lines.append(f"# {ir['title']}")
         lines.append("")
-
-    if "application" in ir:
-        Pipeline.from_ir(ir).check()
-        for node in ir["application"]:
-            name, kind = node["name"], node["kind"]
-            prefix = "" if kind == "sink" else f"port_{name} = "
-            parent = "" if kind == "source" else f"port_{node['from']} |> "
-            lines.append(f'{prefix}{parent}external_{kind}("{name}")')
-        return "\n".join(lines) + "\n"
 
     inputs = ir.get("inputs", [])
     inp_vars: dict[str, str] = {}

@@ -5,8 +5,8 @@ FFmpeg 7 or newer development libraries (avcodec, avformat, avutil, swscale).
 The Python bridge compiles a local shared library on first use. It caches the
 result by source, platform architecture, library versions and build flags.
 The base install reads and writes frames, bytes and Python buffers. Install
-`pip install -e '.[frames]'` for NumPy views, linear-light operations, DLPack
-and graph array callbacks. No computer vision framework is required.
+`pip install -e '.[frames]'` for NumPy views, linear-light operations
+and DLPack. No computer vision framework is required.
 
 Use the [quick start](../README.md#install--quick-start) to generate
 `build/multitrack/tracks.mkv` for the CPU examples below. The
@@ -40,7 +40,8 @@ with ff.VideoReader("build/multitrack/tracks.mkv") as source:
     source.seek_frame(0)
     with ff.VideoWriter("build/multitrack/edited.mkv", width=source.width, height=source.height,
                         fps=source.fps or 25) as sink:
-        sink.consume(source, lambda frame: 255 - frame.numpy())
+        for frame in source:
+            sink.write(255 - frame.numpy())
 ```
 
 These are single-threaded local file sessions. The reader selects the best
@@ -57,6 +58,29 @@ may allocate. Use `copy=True` for independent mutable pixels. Views survive
 reader closure. `np.from_dlpack(frame)` exports CPU RGB24 through a private
 copy because DLPack consumers can write. Use `frame.numpy("rgb24")` when a
 read-only view suffices. Do not call one session concurrently.
+
+## Process frames with asyncio
+
+Use [AsyncVideoReader](async-video.md) to decode ahead while your code
+processes one frame at a time. Each frame carries the source PTS and time
+base. A bounded queue limits how far decoding can run ahead.
+
+```python
+import asyncio
+import intercut as ff
+
+async def inspect(path):
+    async with ff.AsyncVideoReader(path, prefetch=2) as reader:
+        async for frame in reader:
+            print(frame.index, frame.pts, frame.time_base, frame.timestamp)
+
+asyncio.run(inspect("build/multitrack/tracks.mkv"))
+```
+
+For edits that FFmpeg can perform, keep the filter in the graph and use
+[`await job.run_async()`](async.md) to render video and audio together.
+The [mask example](../examples/README.md#compare-pixels) shows how to cover
+part of each frame with `drawbox`.
 
 ## Devices and transfers
 
@@ -327,73 +351,6 @@ swscale default. Check the original tags before color-critical work.
 The native API exposes `ffir_reader_signal` and `ffir_frame_signal`, C++ uses
 `signal()`, and JavaScript returns decoded fields in `frame.sourceSignal`.
 
-## Application pipelines
-
-[application.ff](../examples/application.ff) declares a branched pipeline.
-
-```ff
-frames = external_source("camera")
-processed = frames |> external_transform("grade")
-processed |> external_sink("encode")
-frames |> external_sink("monitor")
-```
-
-Bind a fresh set of Python callbacks each time you run it. This example inverts
-RGB bytes in a constant-rate clip and monitors the original timestamps.
-
-```mermaid
-flowchart LR
-    C["camera · original frames"] --> G["grade · invert RGB"] --> E["encode · inverted.mkv"]
-    C --> M["monitor · print timestamps"]
-```
-
-```python
-from threading import Event
-import intercut as ff
-
-job = ff.from_file("examples/application.ff")
-job = ff.from_json(job.to_json())
-stop = Event()
-with ff.VideoReader("build/multitrack/tracks.mkv") as reader, ff.VideoWriter(
-    "build/multitrack/inverted.mkv", width=reader.width, height=reader.height, fps=reader.fps
-) as writer:
-    result = job.run_application({
-        "camera": lambda: reader,
-        "grade": lambda sample: bytes(255 - b for b in sample.data.to_bytes()),
-        "encode": lambda sample: writer.write(sample.data),
-        "monitor": lambda sample: print(sample.timestamp),
-    }, cancel=stop)
-print(result.video, result.audio, result.cancelled)
-```
-
-![Original Earth frame on the left and the inverted RGB output on the right](images/grade.webp)
-
-With the [space montage](space.md) as input, frame 96 shows Earth against
-black. The `grade` callback turns the background white and sends the
-inverted frame to `encode`. The separate `monitor` branch receives the
-original sample at four seconds.
-
-The source factory returns an iterable of retained frames or
-`ff.MediaSample(data, timestamp, media)` objects. Supply timestamps as
-`Fraction` seconds on a common clock or `None` when unknown. Video transforms
-receive a sample and return a new payload. Treat input payloads as read-only
-because branches share them. Audio samples bypass transforms and reach
-every sink in source order. Sinks receive the original timestamps even
-when the video payload changes. The application supplies interleaved audio
-and handles muxing. The video-only writer above uses its own fixed rate.
-
-The runner finishes all branches for one sample before requesting the next.
-Calling `stop.set()` during dispatch lets all sinks finish that sample.
-Cancellation cannot interrupt a blocked source or callback. Exceptions
-propagate immediately and may leave a sample partially delivered. The runner
-closes closable source iterators on exit. Keep readers and writers in your
-own context managers.
-
-Use `intercut check` or `graph` to inspect these jobs. Only binding names and
-edges are serialized. Application jobs run in Python through `run_application`.
-Use `run_filtered()` below to connect a native media pipeline to an
-application tree while Python hosts the callbacks.
-
 ## Color and HDR
 
 Packed arrays default to rgb24. Other supported formats are bgr24, rgb48le and bgr48le. `frame.source_color`
@@ -484,65 +441,6 @@ build the [standalone consumer](../tests/cpp/main.cpp) against each. See
 [c/ffir_video.h](../c/ffir_video.h) for C ownership and error conventions.
 Downstream integrations wrap planes using the returned row stride and keep
 a frame reference alive until all views have been released.
-
-## Editing video before native encoding
-
-Use `run_filtered()` when the native worker should filter, encode and mux
-the streams. The worker supplies the source of the application tree and
-takes the place of one named sink. Bind the remaining nodes in Python.
-
-```python
-import intercut as ff
-
-media = ff.transcode("build/multitrack/tracks.mkv", "build/multitrack/edited.mp4", scale=(320, 180))
-app = ff.from_file("examples/application.ff")
-invert = bytes(reversed(range(256)))
-result = media.run_filtered(
-    app,
-    {
-        "grade": lambda sample: sample.data.translate(invert),
-        "monitor": lambda sample: print(sample.timestamp, sample.width, sample.height),
-    },
-    sink="encode",
-)
-```
-
-The example expects an audio track. For silent inputs pass `audio_codec=None`
-to `transcode`. Each post-filter sample contains packed RGB24 bytes, dimensions
-and a presentation timestamp in fractional seconds (or `None`). Return the
-same bytes object to encode the original native frame without RGB conversion
-back to the encoder format. A replacement must be exactly `width * height * 3`
-bytes. Editing reduces precision to eight bits per channel. Use the session
-API for high-precision HDR edits.
-
-The worker waits for each response before continuing. Audio stays in the
-native pipeline and follows its copy or encoding settings. The result counts
-samples delivered to Python, so `result.audio` is zero. The encoder keeps
-the graph's video timestamps. Encoder delay and container time bases can
-affect reported packet times.
-
-This path supports one local MP4, MOV, MKV or WebM file with one single-pass
-encoded video stream on POSIX. Output is staged beside the destination and
-published after encoder drain and successful muxing. The default fails if the
-destination exists. Use `overwrite=True` to replace it. Pass a threading
-event as `cancel=` to discard the staged file and terminate the worker,
-including during blocked input. An executing Python callback must return
-before the runner can react. Side effects of other sinks are not rolled back.
-
-## Application processing after a graph
-
-Use a single video output with `process_frames`. The callback receives a
-writable RGB24 or BGR24 array in the writer's channel order. Each call
-finishes before the next frame is consumed. The output path in the job is
-unused. This bridge does not mux audio or insert Python into a serialized IR.
-
-```python
-import intercut as ff
-
-job = ff.transcode("build/multitrack/tracks.mkv", "unused.mp4", audio_codec=None, scale=(640, 360))
-with ff.VideoWriter("build/multitrack/result.mkv", width=640, height=360, fps=24) as sink:
-    job.process_frames(sink, lambda rgb: rgb[:, ::-1])
-```
 
 ## WebAssembly
 

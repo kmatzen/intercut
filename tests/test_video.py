@@ -56,7 +56,8 @@ def test_seek_index_and_transform(tmp_path):
         reader.seek_frame(0)
         dest = tmp_path / "inverted.mkv"
         with ff.VideoWriter(dest, width=64, height=48, fps=25) as writer:
-            writer.consume(reader, lambda f: 255 - f.numpy())
+            for frame in reader:
+                writer.write(255 - frame.numpy())
     with ff.VideoReader(dest) as reader:
         for f in reader:
             np.testing.assert_array_equal(f.numpy(), 255 - expected[f.index])
@@ -243,18 +244,17 @@ def test_lossless_h264_rgb(tmp_path):
         np.testing.assert_array_equal(reader.read().numpy(), pixels)
 
 
-def test_pipeline_transform(tmp_path):
+def test_pipeline_frame_iteration_and_writing(tmp_path):
     source, _ = clip(tmp_path)
     target = tmp_path / "filtered.mkv"
     unused = tmp_path / "unused.mp4"
     job = ff.transcode(source, unused, scale=(32, 24), audio_codec=None)
     with ff.VideoWriter(target, width=32, height=24, fps=25) as writer:
-
-        def paint(rgb):
-            rgb[:] = (22, 13, 202)
-            return rgb
-
-        assert job.process_frames(writer, paint, max_frames=3) == 3
+        for width, height, data in job.iter_frames(max_frames=3):
+            assert (width, height) == (32, 24)
+            image = np.frombuffer(data, dtype=np.uint8).reshape(height, width, 3).copy()
+            image[0, 0] = (22, 13, 202)
+            writer.write(image)
     assert not unused.exists()
     with ff.VideoReader(target) as reader:
         frames = list(reader)

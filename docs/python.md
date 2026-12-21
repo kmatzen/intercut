@@ -152,6 +152,6 @@ palette and then use it to encode the frames.
   Use `ff.from_dsl(text)` for inline source. Inspect [keyframes and local
   clocks](timeline.md) with `job.to_timeline(probe_inputs=True)`.
 - For pixel access, [video sessions](video.md) cover frame lifetimes,
-  seeking, application callbacks, color and optional NumPy or CUDA transfers.
+  seeking, [async iteration](async-video.md), color and optional NumPy or CUDA transfers.
 - Use `run(backend="libav")` for supported graphs in the isolated C worker.
   See the [IR guide](../ir/README.md) for backend limits.

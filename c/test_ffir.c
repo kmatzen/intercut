@@ -109,11 +109,20 @@ int main(int argc, char **argv)
     check("rejects malformed JSON", bad_json == NULL && err[0] != '\0', err);
 
     ffir_pipeline *bad_ver = ffir_parse_json(
-        "{\"ir_version\":\"2.0.0\",\"inputs\":[{\"id\":\"in0\",\"url\":\"a.mp4\"}],"
+        "{\"ir_version\":\"1.1.0\",\"inputs\":[{\"id\":\"in0\",\"url\":\"a.mp4\"}],"
         "\"outputs\":[{\"id\":\"out0\",\"url\":\"b.mp4\"}]}",
         err, sizeof(err));
     check("rejects unsupported ir_version",
           bad_ver && ffir_validate(bad_ver, 0, err, sizeof(err)) == FFIR_ERR_SCHEMA, err);
+    ffir_argv bad_args = {0};
+    check("argv compilation rejects unsupported ir_version",
+          ffir_to_argv(bad_ver, &bad_args, err, sizeof(err)) == FFIR_ERR_SCHEMA &&
+              !bad_args.argc && strstr(err, "ir_version"), err);
+    ffir_argv_free(&bad_args);
+    ffir_receipt bad_run = ffir_run_libav(bad_ver, NULL);
+    check("native execution rejects unsupported ir_version before opening files",
+          !bad_run.ok && bad_run.status == FFIR_ERR_SCHEMA && strstr(bad_run.error, "ir_version"),
+          bad_run.error);
     ffir_free(bad_ver);
 
     ffir_pipeline *bad_enc = ffir_parse_json(

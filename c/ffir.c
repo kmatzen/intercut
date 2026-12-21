@@ -892,7 +892,7 @@ static int probe_graph_libav(const char *fgraph, char *err, size_t err_cap)
     return ret;
 }
 
-ffir_status ffir_validate(const ffir_pipeline *p, int check_libav, char *err, size_t err_cap)
+ffir_status ffir_check_version(const ffir_pipeline *p, char *err, size_t err_cap)
 {
     if (err && err_cap)
         err[0] = '\0';
@@ -907,6 +907,13 @@ ffir_status ffir_validate(const ffir_pipeline *p, int check_libav, char *err, si
                      ver ? ver : "(missing)");
         return FFIR_ERR_SCHEMA;
     }
+    return FFIR_OK;
+}
+
+ffir_status ffir_validate(const ffir_pipeline *p, int check_libav, char *err, size_t err_cap)
+{
+    if (ffir_check_version(p, err, err_cap) != FFIR_OK)
+        return FFIR_ERR_SCHEMA;
     const ffj_val *ins = ffj_get(p->root, "inputs");
     const ffj_val *outs = ffj_get(p->root, "outputs");
     if (!ins || ins->type != FFJ_ARRAY || ins->u.arr.len == 0) {
@@ -1156,9 +1163,11 @@ void ffir_argv_free(ffir_argv *a)
 
 ffir_status ffir_to_argv(const ffir_pipeline *p, ffir_argv *out, char *err, size_t err_cap)
 {
-    if (!p || !out)
+    if (!out)
         return FFIR_ERR_SCHEMA;
     memset(out, 0, sizeof(*out));
+    if (ffir_check_version(p, err, err_cap) != FFIR_OK)
+        return FFIR_ERR_SCHEMA;
     size_t cap = 0;
     char tmp[256];
 

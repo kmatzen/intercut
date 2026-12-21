@@ -9,14 +9,12 @@ import shlex
 import struct
 import subprocess
 import tempfile
-from collections.abc import Awaitable, Callable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Iterator
 from pathlib import Path
-from threading import Event
 from typing import Any
 
 from ffmpeg_sdk import _diagnostics
 from ffmpeg_sdk._engine import bind_engine_paths, ensure_ffir, ensure_probe, ensure_surface
-from ffmpeg_sdk.application import ApplicationResult, Bindings, Callback, execute
 from ffmpeg_sdk.probe import MediaInfo, check_inputs
 from ffmpeg_sdk.timeline import Timeline
 
@@ -128,7 +126,6 @@ class Pipeline:
 
     def to_argv(self, *, include_ffmpeg: bool = False) -> list[str]:
         """Compile this pipeline to an ffmpeg argv list."""
-        self._require_media_pipeline()
         ensure_surface()
         bind_engine_paths()
         import ir_roundtrip as rt  # type: ignore[import-not-found]
@@ -156,7 +153,6 @@ class Pipeline:
         """Plan the output tracks in rational seconds, optionally probing local files."""
         from ffmpeg_sdk.timeline import plan
 
-        self._require_media_pipeline()
         return plan(self._ir, probe_inputs)
 
     def to_ascii(self) -> str:
@@ -185,7 +181,6 @@ class Pipeline:
     ) -> list[list[str]]:
         """Return the ordered list of ffmpeg argv invocations this pipeline requires
         (for example, pass 1 followed by pass 2 for two-pass encoding)."""
-        self._require_media_pipeline()
         ensure_surface()
         bind_engine_paths()
         import run as runner  # type: ignore[import-not-found]
@@ -209,17 +204,6 @@ class Pipeline:
         and seeks past EOF before encoding starts.
         """
         import validate_ir  # type: ignore[import-not-found]
-
-        if "application" in self._ir:
-            errors = validate_ir.errors(validate_ir.validator(), self._ir)
-            if not errors:
-                errors = validate_ir.cross_ref_checks(self._ir)
-            report = CheckReport(
-                ok=not errors, schema_errors=errors, diagnostics=_diagnostics.schema_errors(errors)
-            )
-            if errors and raise_on_error:
-                raise ValidationError(report)
-            return report
 
         ensure_surface()
         bind_engine_paths()
@@ -302,7 +286,6 @@ class Pipeline:
         `backend="cli"` (default) compiles IR to `ffmpeg` argv.
         `backend="libav"` runs the IR directly via the isolated C `ffir` libav* worker subprocess.
         """
-        self._require_media_pipeline()
         if backend not in ("cli", "libav"):
             raise ValueError(f"Unknown backend {backend!r}; expected 'cli' or 'libav'.")
         if check:
@@ -350,7 +333,6 @@ class Pipeline:
         """
         from ffmpeg_sdk._async_run import run_async
 
-        self._require_media_pipeline()
         return await run_async(
             self,
             backend=backend,
@@ -433,70 +415,12 @@ class Pipeline:
             report=None if ok else (payload.get("error") or res.stderr.strip()),
         )
 
-    def _require_media_pipeline(self) -> None:
-        if "application" in self._ir:
-            raise ValueError("Application nodes require Pipeline.run_application(bindings)")
-
-    def run_application(self, bindings: Bindings, *, cancel: Event | None = None) -> ApplicationResult:
-        """Bind callbacks for this run only. Cancellation takes effect between samples."""
-        if "application" not in self._ir:
-            raise ValueError("Expected an application pipeline")
-        self.check()
-        return execute(self._ir["application"], bindings, cancel)
-
-    def run_filtered(
-        self,
-        application: Pipeline,
-        bindings: Mapping[str, Callback],
-        *,
-        sink: str,
-        cancel: Event | None = None,
-    ) -> ApplicationResult:
-        """Feed post-filter RGB24 through an application tree before native encoding.
-
-        The worker binds the source and selected sink. Audio stays in the worker.
-        Counts cover dispatched samples only. Cancellation discards the staged file.
-        """
-        from ffmpeg_sdk._filtered import run_filtered
-
-        self._require_media_pipeline()
-        if "application" not in application._ir:
-            raise ValueError("Expected an application pipeline")
-        application.check()
-        self.check()
-        return run_filtered(self.to_ir(), application._ir["application"], bindings, sink, cancel)
-
-    def process_frames(self, writer, transform=None, *, max_frames: int = 0) -> int:
-        """Send one graph's RGB24 output through a synchronous array transform.
-
-        Arrays passed to the callback use the writer's packed channel order.
-        The caller owns the writer. Close the graph even on callback failure.
-        """
-        import numpy as np
-        if writer.format not in ("rgb24", "bgr24"):
-            raise ValueError("Pipeline frames require an RGB24 or BGR24 writer")
-        if len(self._ir.get("outputs", [])) != 1:
-            raise ValueError("Frame processing requires a single output")
-        count = 0
-        frames = self.iter_frames(max_frames=max_frames)
-        try:
-            for width, height, data in frames:
-                image = np.frombuffer(data, dtype=np.uint8).reshape(height, width, 3)
-                if writer.format == "bgr24":
-                    image = image[:, :, ::-1]
-                writer.write(transform(image.copy()) if transform is not None else image)
-                count += 1
-        finally:
-            frames.close()
-        return count
-
     def iter_frames(self, *, max_frames: int = 0) -> Iterator[tuple[int, int, bytes]]:
         """Stream decoded/filtered RGB24 video frames `(width, height, rgb_bytes)` via the C `libav*` worker.
 
         No output file is muxed and the `ffmpeg` CLI binary is not invoked. Callers with NumPy
         can reshape directly via `np.frombuffer(rgb, dtype=np.uint8).reshape(h, w, 3)`.
         """
-        self._require_media_pipeline()
         ffir_bin = ensure_ffir()
         ir_exec = copy.deepcopy(self._ir)
         for inp in ir_exec.get("inputs", []):

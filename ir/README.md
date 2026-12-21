@@ -1,6 +1,6 @@
 # The Pipeline IR
 
-The [JSON schema](ir.schema.json) describes two kinds of pipeline.
+The [JSON schema](ir.schema.json) describes an FFmpeg pipeline.
 Save a Python pipeline with `job.to_json()` and restore one with `ff.from_json(path)`.
 The CLI uses `intercut parse` and accepts the result with `--ir`. Plans reference
 external files. They can also include raw FFmpeg options. Review paths, flags
@@ -24,14 +24,12 @@ compiler scopes the codecs to their **output** ordinals with
 `-c:a:0 pcm_s16le -c:a:1 flac`. The [timeline](../docs/timeline.md)
 reads the delayed track's first timestamp from the media when probing.
 
-## Pipeline forms
+## Pipeline structure
 
-The 1.1.0 application form has an ordered `application` array and no file inputs or outputs.
-The first entry is a named `source`. Each subsequent `transform` or `sink` references an earlier
-producer by name in `from`. Names are unique and every producer must lead to a sink.
-Only the host supplies executable bindings. See [application pipelines](../docs/video.md#application-pipelines).
-
-The 1.0.0 FFmpeg form has three top-level stages **inputs → graphs → outputs**, plus global and progress settings.
+IR 1.0.0 describes **inputs → graphs → outputs**, plus global and progress
+settings. An input can map directly to an output without any filters.
+Keep frame processing in Python with [`AsyncVideoReader`](../docs/async-video.md).
+The serialized plan contains only the work FFmpeg will run.
 
 ```
 global     threads · log_level · timestamps · hw_devices · auto_conversion_filters · options

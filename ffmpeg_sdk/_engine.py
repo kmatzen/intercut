@@ -29,6 +29,13 @@ for _p in (ROOT, TOOLS_DIR, RUNTIME_DIR):
         sys.path.insert(0, _s)
 
 
+def require_ir_version(ir: dict) -> None:
+    """Reject unsupported plans before inspection, even without a full preflight."""
+    import ir_roundtrip  # type: ignore[import-not-found]
+
+    ir_roundtrip.require_ir_version(ir)
+
+
 def _state_root() -> Path:
     """Writable directory for build artifacts (av_probe binary + surface-index).
 

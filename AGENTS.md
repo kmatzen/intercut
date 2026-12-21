@@ -35,7 +35,7 @@ new output directories and generated test fixtures.
 
 ```sh
 python -m pytest -q tests/test_sdk.py tests/test_graph.py tests/test_dsl.py
-python -m pytest -q tests/test_video.py tests/test_application.py tests/test_cuda_dlpack.py
+python -m pytest -q tests/test_video.py tests/test_async_video.py tests/test_cuda_dlpack.py
 python -m pytest -q tests/test_interfaces.py tests/test_use_cases.py
 c/build.sh && build/test_ffir
 bash tests/check_cpp.sh

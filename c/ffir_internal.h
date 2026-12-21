@@ -9,12 +9,7 @@ struct ffir_pipeline {
     int has_escape_hatch;
 };
 
-/* Edit the worker's packed RGB scratch buffer. Return 0 for identity,
- * 1 for replacement or a negative error to abort. */
-typedef int (*ffir_transform_cb)(const ffir_frame_view *, uint8_t *, void *);
-ffir_receipt ffir_run_with_transform(const ffir_pipeline *, const ffir_run_opts *,
-                                     ffir_transform_cb);
-
+ffir_status ffir_check_version(const ffir_pipeline *p, char *err, size_t err_cap);
 int ffir_input_index(const ffir_pipeline *p, const char *input_id);
 /* Explicit -map operands, before expanding a selector against probed streams.
  * A graph operand has input == -1 and keeps its own stream settings. */
