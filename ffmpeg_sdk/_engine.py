@@ -7,13 +7,16 @@ in one place so callers just do `import ffmpeg_sdk`.
 from __future__ import annotations
 
 import os
-import shlex
 import subprocess
 import sys
 import tempfile
 import threading
 from contextlib import contextmanager
 from pathlib import Path
+
+from . import _native
+from ._build import compile_ffir as _compile_ffir
+from ._build import compile_probe
 
 ROOT = Path(__file__).resolve().parent.parent
 TOOLS_DIR = ROOT / "tools"
@@ -33,6 +36,8 @@ def _state_root() -> Path:
     falls back to `$XDG_CACHE_HOME/ffmpeg-sdk` (or `~/.cache/ffmpeg-sdk`) for read-only
     wheel installs.
     """
+    if _native.BUNDLED:
+        return _native.cache_path()
     build_dir = ROOT / "build"
     if build_dir.exists() and os.access(build_dir, os.W_OK):
         return build_dir
@@ -44,10 +49,14 @@ def _state_root() -> Path:
 
 
 def probe_path() -> Path:
+    if _native.BUNDLED:
+        return _native.helper("av_probe")
     return _state_root() / "av_probe"
 
 
 def ffir_bin_path() -> Path:
+    if _native.BUNDLED:
+        return _native.helper("ffir")
     return _state_root() / "ffir"
 
 
@@ -77,6 +86,9 @@ def _build_lock(directory: Path):
 
 def ensure_ffir() -> Path:
     """Build the standalone native worker once, even across CLI processes."""
+    if _native.BUNDLED:
+        _native.runtime()
+        return ffir_bin_path()
     target = ffir_bin_path()
     sources = (
         "ffir.c",
@@ -105,49 +117,11 @@ def ensure_ffir() -> Path:
     return target
 
 
-def _compile_ffir(bin_path: Path) -> None:
-    pkg = subprocess.run(
-        [
-            "pkg-config",
-            "--cflags",
-            "--libs",
-            "libavfilter",
-            "libavformat",
-            "libavcodec",
-            "libswscale",
-            "libswresample",
-            "libavutil",
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if pkg.returncode != 0:
-        raise RuntimeError(f"pkg-config failed for libav* headers:\n{pkg.stderr}")
-    cmd = [
-        *shlex.split(os.environ.get("CC", "cc")),
-        "-std=c11",
-        "-O2",
-        "-Wall",
-        "-Wextra",
-        "-Wno-unused-parameter",
-        f"-I{C_DIR}",
-        str(C_DIR / "ffir_json.c"),
-        str(C_DIR / "ffir.c"),
-        str(C_DIR / "ffir_exec.c"),
-        str(C_DIR / "ffir_cli.c"),
-        "-o",
-        str(bin_path),
-        *shlex.split(pkg.stdout),
-        "-lm",
-    ]
-    res = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    if res.returncode != 0:
-        raise RuntimeError(f"Failed to compile C libav* worker:\n{res.stderr or res.stdout}")
-
-
 def ensure_probe() -> Path:
     """Build the executable and its option dump together."""
+    if _native.BUNDLED:
+        _native.runtime()
+        return probe_path()
     probe = probe_path()
     if not _probe_ready(probe):
         with _build_lock(probe.parent):
@@ -181,40 +155,11 @@ def _ensure_probe(probe: Path) -> None:
 
 
 def _compile_probe(build_dir: Path) -> None:
-    probe = build_dir / "av_probe"
-    pkg = subprocess.run(
-        [
-            "pkg-config",
-            "--cflags",
-            "--libs",
-            "libavutil",
-            "libavcodec",
-            "libavformat",
-            "libavfilter",
-            "libavdevice",
-            "libswscale",
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if pkg.returncode != 0:
-        raise RuntimeError(f"pkg-config failed for libav* headers:\n{pkg.stderr}")
-    cmd = [
-        *shlex.split(os.environ.get("CC", "cc")),
-        "-O1",
-        "-Wall",
-        "-Wextra",
-        "-Wno-unused-parameter",
-        "-o",
-        str(probe),
-        str(TOOLS_DIR / "av_probe.c"),
-        *shlex.split(pkg.stdout),
-        "-lm",
-    ]
-    res = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    if res.returncode != 0:
-        raise RuntimeError(f"Failed to compile av_probe:\n{res.stderr or res.stdout}")
+    compile_probe(build_dir)
+    _dump_probe(build_dir / "av_probe", build_dir)
+
+
+def _dump_probe(probe: Path, build_dir: Path) -> None:
     protos_res = subprocess.run(
         ["ffmpeg", "-hide_banner", "-protocols"], capture_output=True, text=True, check=False
     )
@@ -253,15 +198,20 @@ def ensure_surface() -> Path:
         if _index_ready(index):
             return index
         probe = probe_path()
-        _ensure_probe(probe)
         with tempfile.TemporaryDirectory(dir=index.parent) as tmp:
             staged = Path(tmp) / "index"
+            if _native.BUNDLED:
+                _dump_probe(probe, Path(tmp))
+                dump = Path(tmp) / "av_probe.tsv"
+            else:
+                _ensure_probe(probe)
+                dump = probe.with_suffix(".tsv")
             res = subprocess.run(
                 [
                     sys.executable,
                     str(TOOLS_DIR / "make_surface.py"),
                     "--probe",
-                    str(probe.with_suffix(".tsv")),
+                    str(dump),
                     "--index-only",
                     str(staged),
                 ],
@@ -271,6 +221,8 @@ def ensure_surface() -> Path:
             )
             if res.returncode or not _index_ready(staged):
                 raise RuntimeError(f"Failed to build option surface:\n{res.stderr or res.stdout}")
+            if _native.BUNDLED:
+                dump.replace(index.parent / "av_probe.tsv")
             if index.exists():
                 # An older build may have stopped between writing _names and _io.
                 index.rename(Path(tmp) / "incomplete")
@@ -284,9 +236,11 @@ def bind_engine_paths() -> None:
     if build_dir == ROOT / "build":
         return
     import filters  # type: ignore[import-not-found]
+    import ir_roundtrip  # type: ignore[import-not-found]
     import preflight  # type: ignore[import-not-found]
     import validate_surface  # type: ignore[import-not-found]
 
     filters.INDEX = surface_index_path()
+    ir_roundtrip.PROBE_TSV = build_dir / "av_probe.tsv"
     validate_surface.INDEX = surface_index_path()
     preflight.PROBE = probe_path()

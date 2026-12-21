@@ -5,13 +5,13 @@ from __future__ import annotations
 import ctypes as ct
 import hashlib
 import os
-import shlex
 import subprocess
-import sys
 import tempfile
 from functools import lru_cache
 from pathlib import Path
 
+from . import _native
+from ._build import VIDEO_LIBS, compile_video
 from ._engine import C_DIR, _state_root
 
 
@@ -79,7 +79,10 @@ Handle = ct.c_void_p
 
 
 def _compile():
-    pkgs = ["libavcodec", "libavformat", "libavutil", "libswscale"]
+    if _native.BUNDLED:
+        _native.runtime()
+        return _native.helper("video.so")
+    pkgs = VIDEO_LIBS
     flags = subprocess.check_output(["pkg-config", "--cflags", "--libs", *pkgs], text=True)
     versions = subprocess.check_output(["pkg-config", "--modversion", *pkgs])
     source = C_DIR / "ffir_video.c"
@@ -106,21 +109,7 @@ def _compile():
     if not target.exists():
         with tempfile.TemporaryDirectory(dir=cache) as tmp:
             output = Path(tmp) / "video.so"
-            link = "-dynamiclib" if sys.platform == "darwin" else "-shared"
-            subprocess.run(
-                [
-                    *shlex.split(os.environ.get("CC", "cc")),
-                    link,
-                    "-fPIC",
-                    "-O2",
-                    "-std=c11",
-                    str(source),
-                    "-o",
-                    str(output),
-                    *shlex.split(flags),
-                ],
-                check=True,
-            )
+            compile_video(output, flags)
             os.replace(output, target)
     return target
 

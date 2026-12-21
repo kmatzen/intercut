@@ -125,8 +125,9 @@ can decode in a worker and return RGB bytes and a timestamp for each frame.
 
 ### Homebrew CLI
 
-On macOS with the Xcode command line tools, tap this repository once.
-Homebrew installs FFmpeg, pkgconf and the CLI's Python environment.
+On macOS, tap this repository once. Homebrew manages FFmpeg and the
+CLI's Python environment. A matching bottle includes the compiled helpers.
+Building from source requires the Xcode command line tools.
 
 ```sh
 brew tap kmatzen/intercut https://github.com/kmatzen/intercut.git
@@ -140,7 +141,9 @@ For `import intercut` in your own Python environment, use pip.
 
 ### Python and Node
 
-For Python, install the [FFmpeg prerequisites](#source-checkout) first.
+For a [platform wheel](docs/releases.md#prebuilt-native-helpers), install the
+matching FFmpeg runtime. For the universal wheel on PyPI, install the
+[FFmpeg development prerequisites](#source-checkout) first.
 Then install the CLI in a Python virtual environment or the WebAssembly
 package in an npm project.
 

@@ -88,9 +88,42 @@ jobs:
           brew tap kmatzen/intercut "$GITHUB_WORKSPACE"
           formula="$(brew --repo kmatzen/intercut)/Formula/intercut.rb"
           python3 .github/update_formula.py --local dist/intercut-*.tar.gz "$formula"
+          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_AUTOREMOVE=1
+          mkdir -p native
           cd "$RUNNER_TEMP"
-          HOMEBREW_NO_AUTO_UPDATE=1 brew install --build-from-source kmatzen/intercut/intercut
+          brew install --build-bottle kmatzen/intercut/intercut
           brew test kmatzen/intercut/intercut
+          brew bottle --no-rebuild kmatzen/intercut/intercut
+          bottles=(intercut--*.bottle.tar.gz)
+          test "${#bottles[@]}" -eq 1
+          bottle="${bottles[0]}"
+          test -f "$bottle"
+          mv "$bottle" "$GITHUB_WORKSPACE/native/${bottle/--/-}"
+          brew uninstall kmatzen/intercut/intercut
+          # Exercise the same bottle URL layout and checksum used for a release.
+          (
+            cd "$GITHUB_WORKSPACE"
+            cp Formula/intercut.rb "$formula"
+            python3 .github/update_formula.py --local dist/intercut-*.tar.gz "$formula" --bottle native/*.bottle.tar.gz
+          )
+          brew install kmatzen/intercut/intercut
+          brew info --json=v2 kmatzen/intercut/intercut | jq -e '.formulae[0].installed[0].poured_from_bottle'
+          brew test kmatzen/intercut/intercut
+          "$(brew --prefix kmatzen/intercut/intercut)/libexec/bin/python" -I "$GITHUB_WORKSPACE/.github/check_native.py"
+      - name: Build and test the macOS wheel
+        run: |
+          "$(brew --prefix python@3.14)/bin/python3.14" -m venv "$RUNNER_TEMP/client"
+          source "$RUNNER_TEMP/client/bin/activate"
+          INTERCUT_BUILD_NATIVE=1 python -m pip wheel --no-deps --no-cache-dir -w native dist/intercut-*.tar.gz
+          python -m pip install native/*.whl
+          python -I .github/check_native.py
+          cd native
+          shasum -a 256 ./*.whl ./*.bottle.tar.gz > MACOS-SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-macos
+          path: native/
+          if-no-files-found: error
 
   linux:
     needs: package
@@ -112,6 +145,16 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends ffmpeg libavdevice-dev pkg-config cmake mesa-vulkan-drivers
+      - name: Build the Debian wheel from the release source
+        run: |
+          INTERCUT_BUILD_NATIVE=1 python -m pip wheel --no-deps --no-cache-dir -w native dist/intercut-*.tar.gz
+          cd native
+          sha256sum ./*.whl > LINUX-SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-linux
+          path: native/
+          if-no-files-found: error
       - name: Test native library
         run: |
           c/build.sh
@@ -164,6 +207,30 @@ jobs:
         run: |
           /tmp/sdk/bin/python -m pip install nvidia-cuda-nvrtc-cu12==12.9.86
           /tmp/sdk/bin/python "$GITHUB_WORKSPACE/tests/check_cuda_wheel.py"
+
+  native-runtime:
+    needs: linux
+    runs-on: ubuntu-latest
+    container: debian:trixie-slim
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-linux
+          path: native
+      - name: Install and test without the compiler, pkg-config or FFmpeg headers
+        run: |
+          (cd native && sha256sum --check --strict LINUX-SHA256SUMS)
+          apt-get update
+          apt-get install -y --no-install-recommends ffmpeg python3-venv ca-certificates
+          if command -v cc || command -v pkg-config || dpkg-query -W libavcodec-dev; then exit 1; fi
+          python3 -m venv /tmp/client
+          /tmp/client/bin/pip install --only-binary=:all: native/*.whl
+          /tmp/client/bin/pip check
+          /tmp/client/bin/python -I .github/check_native.py
 
   wasm:
     needs: package
@@ -255,7 +322,7 @@ jobs:
         run: bash .github/verify.sh
 
   release:
-    needs: [package, wheel, homebrew, linux, wasm, test]
+    needs: [package, wheel, homebrew, linux, native-runtime, wasm, test]
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -270,12 +337,18 @@ jobs:
         with:
           name: wasm-distributions
           path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: native-*
+          path: dist
+          merge-multiple: true
       - name: Publish tested distributions
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         working-directory: dist
         run: |
-          sha256sum --check SHA256SUMS WASM-SHA256SUMS
+          cat LINUX-SHA256SUMS MACOS-SHA256SUMS > NATIVE-SHA256SUMS
+          sha256sum --check --strict SHA256SUMS WASM-SHA256SUMS NATIVE-SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
-            ./*.whl ./*.tar.gz ./*.tgz SHA256SUMS WASM-SHA256SUMS
+            ./*.whl ./*.tar.gz ./*.tgz SHA256SUMS WASM-SHA256SUMS NATIVE-SHA256SUMS

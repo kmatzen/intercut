@@ -34,8 +34,19 @@ class Intercut < Formula
   end
 
   def install
+    # Older stable tarballs still use the source-only installation.
+    native = (buildpath/"hatch_build.py").exist?
+    ENV["INTERCUT_BUILD_NATIVE"] = "1" if native
     virtualenv_install_with_resources
-    # Build in the installed environment, isolated from the source tree.
+    if native
+      system libexec/"bin/python", "-I", "-c", <<~PYTHON
+        from ffmpeg_sdk import _native
+        assert _native.BUNDLED
+        _native.diagnose()
+      PYTHON
+      return
+    end
+
     system libexec/"bin/python", "-I", "-c", <<~PYTHON
       from ffmpeg_sdk._engine import ensure_ffir, ensure_surface
       ensure_ffir()
