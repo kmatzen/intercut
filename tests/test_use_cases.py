@@ -74,7 +74,8 @@ def test_demo(tmp_path):
         assert original.build_index() == edited.build_index()
         pixels = edited[36].numpy()
         assert pixels[125:].max() < 10 and pixels[:110].max() > 200
-    assert report["mask"]["frames"] == report["lossless"]["frames"] == 72
+    assert report["mask"]["bytes"] == masked.stat().st_size
+    assert report["lossless"]["frames"] == 72
     assert streams(out / "rgb.mkv") == ["video"]
     with ff.VideoReader(src) as original, ff.VideoReader(out / "rgb.mkv") as restored:
         for a, b in zip(original, restored, strict=True):

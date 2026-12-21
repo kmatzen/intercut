@@ -101,8 +101,6 @@ typedef struct {
     int has_out_dur;
     struct SwsContext *rgb_sws;
     AVFrame *rgb_frame;
-    struct SwsContext *from_rgb;
-    ffir_transform_cb transform;
 } out_stream_t;
 
 typedef struct {
@@ -575,11 +573,10 @@ static int write_mux_packet(out_state_t *os, out_stream_t *ost, AVPacket *pkt,
     return ret;
 }
 
-static int emit_frame_cb(out_stream_t *ost, AVFrame *frame, AVRational tb,
+static int emit_frame_cb(out_stream_t *ost, const AVFrame *frame, AVRational tb,
                          const ffir_run_opts *opts)
 {
-    int edit = ost->transform && ost->media == AVMEDIA_TYPE_VIDEO;
-    if (!opts || (!opts->on_frame && !edit))
+    if (!opts || !opts->on_frame)
         return 0;
     ffir_frame_view v;
     memset(&v, 0, sizeof(v));
@@ -590,7 +587,7 @@ static int emit_frame_cb(out_stream_t *ost, AVFrame *frame, AVRational tb,
         v.media = 0;
         v.width = frame->width;
         v.height = frame->height;
-        if (edit || (opts->video_rgb24 && frame->format != AV_PIX_FMT_RGB24)) {
+        if (opts->video_rgb24 && frame->format != AV_PIX_FMT_RGB24) {
             if (!ost->rgb_frame || ost->rgb_frame->width != frame->width ||
                 ost->rgb_frame->height != frame->height) {
                 av_frame_free(&ost->rgb_frame);
@@ -631,31 +628,7 @@ static int emit_frame_cb(out_stream_t *ost, AVFrame *frame, AVRational tb,
             v.linesize[i] = frame->linesize[i];
         }
     }
-    if (opts->on_frame && opts->on_frame(&v, opts->userdata))
-        return AVERROR_EXIT;
-    if (!edit)
-        return 0;
-    if (!ost->enc || frame->width != ost->enc->width || frame->height != ost->enc->height ||
-        frame->format != ost->enc->pix_fmt)
-        return AVERROR(EINVAL);
-    AVFrame *rgb = ost->rgb_frame;
-    int rc = ost->transform(&v, rgb->data[0], opts->userdata);
-    if (rc <= 0)
-        return rc; /* identity avoids a lossy round trip */
-    rc = av_frame_make_writable(frame);
-    if (rc < 0)
-        return rc;
-    ost->from_rgb = sws_getCachedContext(ost->from_rgb, v.width, v.height, AV_PIX_FMT_RGB24,
-                                         v.width, v.height, frame->format, SWS_BILINEAR,
-                                         NULL, NULL, NULL);
-    if (!ost->from_rgb)
-        return AVERROR(EINVAL);
-    rc = ffir_configure_scale(ost->from_rgb, frame->colorspace, frame->color_range, v.height, 1);
-    if (rc < 0)
-        return rc;
-    rc = sws_scale(ost->from_rgb, (const uint8_t *const *)rgb->data, rgb->linesize,
-                   0, v.height, frame->data, frame->linesize);
-    return rc == v.height ? 0 : (rc < 0 ? rc : AVERROR_INVALIDDATA);
+    return opts->on_frame(&v, opts->userdata) ? AVERROR_EXIT : 0;
 }
 
 static int encode_and_mux(out_state_t *os, out_stream_t *ost, AVFrame *frame,
@@ -1496,9 +1469,8 @@ static int output_exists(const ffj_val *o, const ffir_run_opts *opts, char *err,
     return 1;
 }
 
-static ffir_receipt run_pipeline(const ffir_pipeline *p, const ffir_run_opts *opts,
-                                 ffir_transform_cb transform, ffir_interrupt_cb interrupt,
-                                 void *opaque)
+ffir_receipt ffir_run_libav_interruptible(const ffir_pipeline *p, const ffir_run_opts *opts,
+                                          ffir_interrupt_cb interrupt, void *opaque)
 {
     interrupt_state_t stop = { interrupt, opaque, 0 };
     ffir_receipt rec;
@@ -1506,11 +1478,9 @@ static ffir_receipt run_pipeline(const ffir_pipeline *p, const ffir_run_opts *op
     double t0 = now_sec();
     char err[512] = "";
 
-    if (!p || !p->root) {
-        rec.status = FFIR_ERR_SCHEMA;
-        snprintf(rec.error, sizeof(rec.error), "NULL pipeline");
+    rec.status = ffir_check_version(p, rec.error, sizeof(rec.error));
+    if (rec.status != FFIR_OK)
         return rec;
-    }
     if (p->has_escape_hatch) {
         rec.status = FFIR_ERR_ESCAPE_HATCH;
         snprintf(rec.error, sizeof(rec.error),
@@ -1795,7 +1765,6 @@ static ffir_receipt run_pipeline(const ffir_pipeline *p, const ffir_run_opts *op
 
                 int stream_idx = os->n_streams++;
                 out_stream_t *ost = &os->streams[stream_idx];
-                ost->transform = transform;
                 ost->ir_stream = s;
                 ost->codec_name = cname;
                 ost->is_copy = is_copy;
@@ -2257,7 +2226,6 @@ cleanup:
             out_stream_t *ost = &outs[oi].streams[k];
             avcodec_free_context(&ost->enc);
             sws_freeContext(ost->rgb_sws);
-            sws_freeContext(ost->from_rgb);
             av_frame_free(&ost->rgb_frame);
             for (int b = 0; b < ost->n_bsfs; b++)
                 av_bsf_free(&ost->bsfs[b]);
@@ -2283,17 +2251,5 @@ cleanup:
 
 ffir_receipt ffir_run_libav(const ffir_pipeline *p, const ffir_run_opts *opts)
 {
-    return run_pipeline(p, opts, NULL, NULL, NULL);
-}
-
-ffir_receipt ffir_run_libav_interruptible(const ffir_pipeline *p, const ffir_run_opts *opts,
-                                          ffir_interrupt_cb interrupt, void *opaque)
-{
-    return run_pipeline(p, opts, NULL, interrupt, opaque);
-}
-
-ffir_receipt ffir_run_with_transform(const ffir_pipeline *p, const ffir_run_opts *opts,
-                                     ffir_transform_cb transform)
-{
-    return run_pipeline(p, opts, transform, NULL, NULL);
+    return ffir_run_libav_interruptible(p, opts, NULL, NULL);
 }

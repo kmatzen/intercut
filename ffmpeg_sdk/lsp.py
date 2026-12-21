@@ -30,9 +30,6 @@ from ffmpeg_sdk.dsl import CODEC_ALIASES, DSLEvalError, DSLSyntaxError, parse_ds
 _IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 _BUILTIN_HOVER: dict[str, str] = {
-    "external_source": "Open a named application source bound by run_application().",
-    "external_transform": "Transform video payloads while preserving timestamps and audio.",
-    "external_sink": "Send each sample to the named application callback.",
     "open": "`open(path, format?, start?, duration?, ...)` → `Clip`\n\nOpens a media file as a paired `Clip` (video + audio). Probes real files on disk to expose `.duration`, `.size`, `.fps`, `.has_audio`, `.has_video`.",
     "clip": "`clip(video: Video?, audio: Audio?)` → `Clip`\n\nBundles a Video and/or Audio stream into a synchronized `Clip`.",
     "grid": "`grid(2x2, [streams...], cell: 640x360)` → `Video`\n\nScales and arranges video streams into a 2D mosaic (`xstack`).",
@@ -258,9 +255,6 @@ class FFAnalysisService:
         for fn_name in user_fns:
             items.append({"label": fn_name, "kind": 3, "detail": "user fn"})
         for b in (
-            "external_source",
-            "external_transform",
-            "external_sink",
             "fade_in",
             "fade_out",
             "convert",

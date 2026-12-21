@@ -295,6 +295,7 @@ def frame_png(pipeline, node, at):
     # Replace all output specifications and discard global flags.
     preview = Pipeline.from_ir(
         {
+            "ir_version": doc["ir_version"],
             "inputs": doc["inputs"],
             "graphs": [dict(id=g["id"], nodes=nodes, links=links)],
             "outputs": [

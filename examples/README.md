@@ -40,7 +40,7 @@ entry in `cuts-cpu.json`. It should point to frame 36 at 3/2 seconds.
 | Prepare speech for transcription | [`speech`](#inspect-streams-and-audio) | `speech.wav` contains mono 16 kHz signed 16-bit PCM. The example imports an FFmpeg command with `from_cli()` and validates it against the input. |
 | Browse a long clip | [`storyboard`](#one-edit-three-outputs) | `storyboard.png` tiles eight frames selected by decoded frame number. `index/` holds a reusable presentation timestamp index. |
 | Find potential edits | [`cuts`](#compare-cpu-and-gpu-detection) | `cuts-cpu.json` lists zero-based frame numbers, presentation times in seconds and mean absolute RGB changes on a sparse grid. NumPy imports each frame with DLPack. |
-| Cover a fixed lower third | [`mask`](#compare-pixels) | `masked.mkv` shows a Python pixel edit in a native pipeline. The worker retains video timing and encodes available audio to PCM. This fixed mask does no object tracking. |
+| Cover a fixed lower third | [`mask`](#compare-pixels) | `masked.mkv` uses FFmpeg’s `drawbox` filter. The native pipeline keeps video timing and encodes the first audio track to PCM if present. |
 | Check an RGB intermediate | [`lossless`](#compare-pixels) | `rgb.mkv` stores the decoded RGB24 frames in FFV1. A second decode must match the original RGB SHA-256. The video-only writer uses a constant rate, falling back to 24 fps if unavailable. |
 | Run cut detection on NVIDIA hardware | [`cuda`](#compare-cpu-and-gpu-detection) | `cuts-cuda.json` uses the same scoring function with NVDEC and CuPy. Only the per-frame score returns to the host. |
 
@@ -105,11 +105,11 @@ The `speech` recipe takes just the AAC track and resamples it to mono
 
 ## Compare pixels
 
-![TESS before and after the mask callback covers the bottom third in black](../docs/images/mask.webp)
+![TESS before and after drawbox covers the bottom third in black](../docs/images/mask.webp)
 
 **Mask.** Compare the bottom of the spacecraft in the original frame
-(left) and `masked.mkv` (right). The Python callback sets the last 120
-rows to black on every frame. The native pipeline handles timing and audio.
+(left) and `masked.mkv` (right). The `drawbox` filter fills the bottom third
+with black. On this 360-pixel-tall video that covers the last 120 rows.
 
 ![Earth in the source and the FFV1 decode, followed by a black difference image](../docs/images/lossless.webp)
 
@@ -117,9 +117,6 @@ rows to black on every frame. The native pipeline handles timing and audio.
 FFV1 round trip and the bitwise XOR of their RGB bytes. Black means every
 byte matches. The recipe hashes all 120 decoded frames to catch differences
 outside this sample. It checks video pixels only.
-
-For a branched graph, see the [application callback example](../docs/video.md#application-pipelines).
-It sends the original timestamps to a monitor and inverted pixels to a writer.
 
 ## One edit, three outputs
 

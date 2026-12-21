@@ -289,6 +289,48 @@ def test_agent_cli(tmp_path):
     assert not error["ok"] and error["error"]
 
 
+def test_removed_application_plans_are_rejected(tmp_path):
+    with pytest.raises(ffmpeg_sdk.DSLTypeError, match="external_source"):
+        ffmpeg_sdk.from_dsl('external_source("read") |> external_sink("write")')
+
+    path = tmp_path / "old.json"
+    path.write_text(
+        json.dumps(
+            {
+                "ir_version": "1.1.0",
+                "application": [
+                    {"kind": "source", "name": "read"},
+                    {"kind": "sink", "name": "write", "from": "read"},
+                ],
+            }
+        )
+    )
+    job = ffmpeg_sdk.from_json(path)
+    with pytest.raises(ffmpeg_sdk.ValidationError, match="ir_version"):
+        job.check()
+    for operation in (
+        job.to_argv,
+        job.plan,
+        job.to_timeline,
+        job.to_ascii,
+        job.to_mermaid,
+        job.to_dot,
+        lambda: ffmpeg_sdk.to_dsl(job),
+        lambda: job.run(check=False),
+    ):
+        with pytest.raises(ValueError, match=r"Unsupported IR version '1\.1\.0'"):
+            operation()
+
+    for args in (["decompile"], ["graph"], ["timeline"], ["compile", "--no-check"]):
+        result = subprocess.run(
+            [sys.executable, "-m", "intercut", *args, "--ir", path],
+            text=True,
+            capture_output=True,
+        )
+        assert result.returncode and not result.stdout
+        assert "Unsupported IR version" in result.stderr and "Traceback" not in result.stderr
+
+
 def test_plan_resolves_file_inputs_and_preserves_lavfi():
     pattern = "testsrc2=size=64x48:rate=24/1:duration=1"
     job = ffmpeg_sdk.from_cli([

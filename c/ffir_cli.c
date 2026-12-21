@@ -1,11 +1,6 @@
-#include "ffir_internal.h"
+#include "ffir.h"
 
-#include <errno.h>
-#include <unistd.h>
 #include <libavutil/avutil.h>
-#include <libavutil/error.h>
-#include <libavutil/intreadwrite.h>
-
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -52,42 +47,6 @@ static int on_frame_dump(const ffir_frame_view *f, void *ud)
     if (fflush(stdout) != 0) return 1;
     ctx->seen_frames++;
     return 0;
-}
-
-/* One private full-duplex socket. Never mix media bytes with logs or IR. */
-static int transfer(int fd, uint8_t *data, size_t size, int sending)
-{
-    while (size) {
-        ssize_t n = sending ? write(fd, data, size) : read(fd, data, size);
-        if (n < 0 && errno == EINTR)
-            continue;
-        if (n <= 0)
-            return AVERROR(EIO);
-        data += n;
-        size -= (size_t)n;
-    }
-    return 0;
-}
-
-static int exchange_rgb(const ffir_frame_view *v, uint8_t *rgb, void *userdata)
-{
-    int fd = *(int *)userdata;
-    uint8_t header[24], reply;
-    AV_WL32(header, v->width);
-    AV_WL32(header + 4, v->height);
-    AV_WL64(header + 8, v->pts);
-    AV_WL32(header + 16, v->time_base_num);
-    AV_WL32(header + 20, v->time_base_den);
-    size_t size = (size_t)v->width * v->height * 3;
-    if (v->linesize[0] != v->width * 3 ||
-        transfer(fd, header, sizeof(header), 1) < 0 ||
-        transfer(fd, rgb, size, 1) < 0 || transfer(fd, &reply, 1, 0) < 0)
-        return AVERROR(EIO);
-    if (reply == 0)
-        return 0;
-    if (reply != 1 || transfer(fd, rgb, size, 0) < 0)
-        return AVERROR(EIO);
-    return 1;
 }
 
 static void usage(void)
@@ -204,17 +163,6 @@ int main(int argc, char **argv)
             fprintf(stderr, "FAIL (status=%d): %s\n", (int)rec.status, rec.error);
         }
         ffir_free(p);
-        return rec.ok ? 0 : 1;
-    }
-
-    if (!strcmp(sub, "transform") && argc == 4) {
-        int fd = atoi(argv[3]);
-        ffir_run_opts opts = {0};
-        opts.userdata = &fd;
-        ffir_receipt rec = ffir_run_with_transform(p, &opts, exchange_rgb);
-        ffir_free(p);
-        if (!rec.ok)
-            fprintf(stderr, "FAIL: %s\n", rec.error);
         return rec.ok ? 0 : 1;
     }
 

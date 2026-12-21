@@ -1,5 +1,0 @@
-# Supply the callbacks by name to Pipeline.run_application().
-frames = external_source("camera")
-processed = frames |> external_transform("grade")
-processed |> external_sink("encode")
-frames |> external_sink("monitor")
