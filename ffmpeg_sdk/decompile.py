@@ -39,6 +39,7 @@ _CLI_STREAM_OPTS = frozenset(
 )
 _AUDIO_ONLY_EXTS = frozenset({".wav", ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".mka"})
 _VIDEO_ONLY_EXTS = frozenset({".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".mjpeg"})
+_EXTERNAL_KINDS = ("external_source", "external_transform", "external_sink")
 
 
 def _fmt_str(s: str) -> str:
@@ -211,7 +212,8 @@ def _decompile_graph(
             out_links[fn].append(lk)
             in_links[tn].append(lk)
 
-    proc_ids = [n["id"] for n in nodes if n.get("kind") in ("filter", "convert", "raw_filter")]
+    operations = ("filter", "convert", "raw_filter", *_EXTERNAL_KINDS)
+    proc_ids = [n["id"] for n in nodes if n.get("kind") in operations]
     active = [nid for nid in proc_ids if in_links[nid] or out_links[nid]] or proc_ids
     active_set = set(active)
 
@@ -278,7 +280,13 @@ def _decompile_graph(
         if nid in primary:
             pad_expr[(nid, 0)] = in_refs[1]
             continue
-        if node.get("kind") == "convert":
+        if node["kind"] in _EXTERNAL_KINDS:
+            call = f"{node['kind']}({_fmt_str(node['name'])})"
+            expr_str = f"{in_refs[0]} |> {call}" if in_refs else call
+            if node["kind"] == "external_sink":
+                lines.append(expr_str)
+                continue
+        elif node.get("kind") == "convert":
             call_str = _fmt_convert_call(node)
             expr_str = f"{in_refs[0]} |> {call_str}" if len(in_refs) == 1 else call_str
         elif node.get("kind") == "raw_filter":
@@ -579,6 +587,8 @@ def decompile_ir(ir: dict[str, Any]) -> str:
             and a_expr is None
             and pol.get("audio") != "disable"
             and not mappings
+            # Callback graphs explicitly select every encoded stream.
+            and ir.get("ir_version") != "1.2.0"
             and suffix not in _VIDEO_ONLY_EXTS
             and fmt not in ("image2", "image2pipe", "gif", "null")
             and url not in ("-", "/dev/null")

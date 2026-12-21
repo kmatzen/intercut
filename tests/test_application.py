@@ -48,8 +48,28 @@ def test_invalid_application(script):
         ff.from_dsl(script)
 
 
-def test_invalid_ir():
-    ir = ff.from_file(EXAMPLE).to_ir()
+def test_legacy_ir():
+    # Saved 1.1 documents still round-trip and run after the DSL switches to graph nodes.
+    ir = {
+        "ir_version": "1.1.0",
+        "application": [
+            {"kind": "source", "name": "camera"},
+            {"kind": "transform", "name": "grade", "from": "camera"},
+            {"kind": "sink", "name": "encode", "from": "grade"},
+        ],
+    }
+    old = ff.from_json(json.dumps(ir))
+    assert old.to_ir() == ir
+    for job in (old, ff.from_dsl(ff.to_dsl(old))):
+        seen = []
+        job.run(
+            bindings={
+                "camera": lambda: [ff.MediaSample(2, Fraction(7, 13))],
+                "grade": lambda sample: sample.data + 1,
+                "encode": seen.append,
+            }
+        )
+        assert seen == [ff.MediaSample(3, Fraction(7, 13))]
     for parent in ("missing", "encode", "grade"):
         ir["application"][1]["from"] = parent
         assert not ff.from_ir(ir).check(raise_on_error=False).ok
@@ -338,3 +358,161 @@ def test_filtered_mp4_duration_and_large_frames(av_clip, tmp_path):
     assert float(video["duration"]) == pytest.approx(1, abs=0.002)
     # AAC priming can shift the first packet. Compare presentation end times.
     assert float(audio["start_time"]) + float(audio["duration"]) == pytest.approx(1.12, abs=0.025)
+
+
+def test_one_graph_for_python_and_dsl(av_clip, tmp_path):
+    dst = tmp_path / "graded.mkv"
+    job = ff.from_file(EXAMPLE.with_name("grade.ff"), params={"src": av_clip, "out": dst})
+    graph = ff.Graph(title="grade")
+    source = graph.input(av_clip)
+    small = source.video.scale(320, 180)
+    small.external_sink("monitor")
+    graph.output(
+        dst,
+        video=small.external_transform("grade"),
+        audio=source.audio,
+        video_codec="ffv1",
+        audio_codec="pcm_s16le",
+    )
+    assert graph.to_pipeline().to_ir() == job.to_ir()
+    ir = job.to_ir()
+    assert ir["ir_version"] == "1.2.0" and "application" not in ir
+    assert [n["kind"] for n in ir["graphs"][0]["nodes"]] == [
+        "decode",
+        "filter",
+        "external_sink",
+        "external_transform",
+        "label",
+    ]
+    for render in (job.to_ascii, job.to_dot, job.to_mermaid):
+        assert all(name in render() for name in ("monitor", "grade", "scale"))
+    assert ff.from_dsl(ff.to_dsl(job)).to_ir()["graphs"] == ir["graphs"]
+    assert job.check(probe_inputs=True).ok
+    timeline = job.to_timeline(probe_inputs=True)
+    assert [track.start for track in timeline.tracks] == [0, Fraction(3, 25)]
+    original = []
+
+    def paint(sample):
+        assert (sample.width, sample.height) == (320, 180)
+        return bytes([255, 0, 0]) * (320 * 180)
+
+    restored = ff.from_json(job.to_json())
+    bindings = {"monitor": original.append, "grade": paint}
+    assert restored.run(bindings=bindings) == ff.ApplicationResult(20, 0, False)
+    expected = [Fraction(i, 25) for i in range(25) if i % 5 != 2]
+    assert [s.timestamp for s in original] == expected
+    assert len({s.data for s in original}) > 1
+    with ff.VideoReader(dst) as reader:
+        frames = list(reader)
+    assert [frame.timestamp for frame in frames] == expected
+    for frame in frames:
+        red, green, blue = frame.to_bytes()[:3]
+        assert red > 245 and max(green, blue) < 10
+    assert decoded(dst, "a") == decoded(av_clip, "a")
+    assert Fraction(ff.probe_media(dst)["streams"][1]["start_time"]) == Fraction(3, 25)
+    assert restored.to_ir() == ir
+    with pytest.raises(FileExistsError):
+        restored.run(bindings=bindings)
+
+
+def test_direct_video_callback(av_clip, tmp_path):
+    dst = tmp_path / "output.mkv"
+    graph = ff.Graph()
+    video = graph.input(av_clip).video
+    graph.output(dst, video=video.external_transform("edit"), video_codec="ffv1")
+    job = graph.to_pipeline()
+    with pytest.raises(ValueError, match="edit"):
+        job.run(bindings={})
+    stop = Event()
+
+    def cancel(sample):
+        stop.set()
+        return sample.data
+
+    assert job.run(bindings={"edit": cancel}, cancel=stop).cancelled
+    assert not dst.exists()
+    assert not list(tmp_path.glob(".ffir-*"))
+    assert job.run(bindings={"edit": lambda s: s.data}).video == 20
+    assert decoded(dst, "v") == decoded(av_clip, "v")
+    assert [s["codec_type"] for s in ff.probe_media(dst)["streams"]] == ["video"]
+
+
+def test_callback_source_in_graph():
+    g = ff.Graph()
+    source = g.external_source("read")
+    source.external_transform("invert").external_sink("display")
+    source.external_sink("original")
+    seen = []
+    samples = [ff.MediaSample(1, Fraction(1, 2)), ff.MediaSample(2, None, "audio")]
+    assert g.run(
+        bindings={
+            "read": lambda: samples,
+            "invert": lambda s: -s.data,
+            "display": seen.append,
+            "original": seen.append,
+        }
+    ) == ff.ApplicationResult(1, 1, False)
+    assert seen == [ff.MediaSample(-1, Fraction(1, 2)), samples[0], samples[1], samples[1]]
+
+
+@pytest.mark.parametrize(
+    "program",
+    [
+        's.v |> external_transform("paint") |> hflip() -> "o.mkv" {}',
+        's.a |> external_transform("paint") -> "o.mkv" {}',
+        's.v |> external_sink("observe")\ns.v |> hflip() -> "o.mkv" {}',
+        's.v |> external_transform("paint") -> "o.mkv" { copy }',
+        's.v |> external_transform("paint") -> "o.mkv" {}\ns.v -> "second.mkv" {}',
+        'external_source("camera") |> external_sink("screen")\ns.v -> "o.mkv" {}',
+    ],
+)
+def test_unsupported_callback_placement(program):
+    with pytest.raises(ff.DSLTypeError):
+        ff.from_dsl('s = open("in.mkv")\n' + program)
+
+
+def test_no_backend_can_silently_drop_a_callback(tmp_path):
+    from ffmpeg_sdk._engine import ensure_ffir
+
+    job = ff.from_dsl('s = open("in.mkv")\ns.v |> external_transform("paint") -> "out.mkv" {}')
+    with pytest.raises(ValueError, match="bindings"):
+        job.run(check=False)
+    with pytest.raises(ValueError, match="libav"):
+        job.run(backend="cli", bindings={"paint": lambda s: s.data})
+    for method in (job.plan, job.to_shell, job.to_argv):
+        with pytest.raises(ValueError, match="bindings"):
+            method()
+    ir = job.to_ir()
+    for version in ("1.2.0", "1.0.0"):
+        ir["ir_version"] = version
+        result = subprocess.run(
+            [ensure_ffir(), "argv", "-"],
+            input=json.dumps(ir),
+            text=True,
+            capture_output=True,
+            cwd=tmp_path,
+        )
+        assert result.returncode and "host bindings" in result.stderr
+    with pytest.raises(ff.ValidationError):
+        ff.from_ir(ir).check()
+    ir = job.to_ir()
+    ir["graphs"][0]["links"][0]["from"]["node"] = "x0"
+    with pytest.raises(ff.ValidationError):
+        ff.from_ir(ir).check()
+
+
+def test_callback_check_keeps_media_validation_and_cli_fails_closed(tmp_path, capsys):
+    from ffmpeg_sdk.cli import main
+
+    job = ff.from_file(EXAMPLE.with_name("grade.ff"))
+    ir = job.to_ir()
+    next(n for n in ir["graphs"][0]["nodes"] if n["kind"] == "filter")["filter"] = "not_a_filter"
+    report = ff.from_ir(ir).check(preflight=False, raise_on_error=False)
+    assert not report.ok and "not_a_filter" in str(report)
+
+    plan = tmp_path / "job.json"
+    plan.write_text(job.to_json())
+    for command in ("compile", "run"):
+        assert main([command, "--ir", str(plan), "--json", "--no-check"]) == 2
+        result = json.loads(capsys.readouterr().out)
+        assert not result["ok"] and "bindings" in result["error"]

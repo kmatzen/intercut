@@ -1,6 +1,6 @@
 # The Pipeline IR
 
-The [JSON schema](ir.schema.json) describes two kinds of pipeline.
+The [JSON schema](ir.schema.json) describes a graph of media operations and optional host callbacks.
 Save a Python pipeline with `job.to_json()` and restore one with `ff.from_json(path)`.
 The CLI uses `intercut parse` and accepts the result with `--ir`. Plans reference
 external files. They can also include raw FFmpeg options. Review paths, flags
@@ -24,19 +24,46 @@ compiler scopes the codecs to their **output** ordinals with
 `-c:a:0 pcm_s16le -c:a:1 flac`. The [timeline](../docs/timeline.md)
 reads the delayed track's first timestamp from the media when probing.
 
-## Pipeline forms
+## Graphs and compatibility
 
-The 1.1.0 application form has an ordered `application` array and no file inputs or outputs.
-The first entry is a named `source`. Each subsequent `transform` or `sink` references an earlier
-producer by name in `from`. Names are unique and every producer must lead to a sink.
-Only the host supplies executable bindings. See [application pipelines](../docs/video.md#application-pipelines).
+Both `.ff` and Python use the same nodes and links. For example, the
+[grade graph](../examples/grade.ff) sends the scaled video to a monitor
+and a transform. The encoder takes the transformed video and the input audio.
 
-The 1.0.0 FFmpeg form has three top-level stages **inputs → graphs → outputs**, plus global and progress settings.
+```text
+                       ┌── monitor (Python)
+video ─── scale ───────┤
+                       └── grade (Python) ─── encode ──┐
+audio ──────────────────────────────────────────────────┴── graded.mkv
+```
+
+| IR version | Contents | Execution |
+| --- | --- | --- |
+| `1.0.0` | Ordinary FFmpeg graph, unchanged | FFmpeg CLI or supported native operations |
+| `1.2.0` | Graph with named external nodes | Python `job.run(bindings=...)`, with the native worker for files |
+| `1.1.0` | Legacy ordered `application` array | Still readable and runnable with the same bindings |
+
+An `external_source` starts a host-supplied sample stream. An
+`external_transform` returns a video payload and an `external_sink` observes
+samples. Each has a unique binding name. Links use node IDs as for FFmpeg
+filters. Callbacks run in declaration order and each consumer must follow its
+producer. The JSON contains names and connections only. Python supplies the
+callables for each run.
+
+For file jobs, the host splits the graph at the final video pad, runs the
+callback branches once per frame and sends the selected result back to the
+encoder. The worker receives a regular 1.0.0 media plan. Standalone FFmpeg
+commands cannot represent these bindings. See [the supported placements and
+timing rules](../docs/video.md#editing-video-before-native-encoding).
+
+## File inputs and outputs
+
+A file graph has **inputs → graphs → outputs**, plus global and progress settings.
 
 ```
 global     threads · log_level · timestamps · hw_devices · auto_conversion_filters · options
 inputs[]   id · url · format · seek · ts_offset · loops · hwaccel · read_rate · decoders · options · written
-graphs[]   id · nodes[] (decode | filter | convert | label | raw_filter) · links[] · resources · spelling
+graphs[]   id · nodes[] (decode | filter | convert | label | raw_filter | external_*) · links[] · resources · spelling
 outputs[]  id · url · format · seek · on_exists · mappings[] · streams[] · metadata · attachments · options · written
              streams[]: media · source · codec · codec_spelling · rc · bitstream_filters ·
                         disposition · display_matrix · timestamps · frames · options · written

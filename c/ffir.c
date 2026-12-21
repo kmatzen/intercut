@@ -140,6 +140,26 @@ ffir_pipeline *ffir_parse_json(const char *json, char *err, size_t err_cap)
         ffj_free(root);
         return NULL;
     }
+    /* argv and run can be called without ffir_validate. Never discard a host
+     * operation, even when a saved plan has been mislabeled as a file graph. */
+    int host = ffj_get(root, "application") != NULL ||
+               !strcmp(ffj_str(ffj_get(root, "ir_version"), ""), "1.2.0");
+    const ffj_val *graphs = ffj_get(root, "graphs");
+    if (graphs && graphs->type == FFJ_ARRAY) {
+        for (size_t i = 0; !host && i < graphs->u.arr.len; ++i) {
+            const ffj_val *nodes = ffj_get(graphs->u.arr.items[i], "nodes");
+            if (!nodes || nodes->type != FFJ_ARRAY) continue;
+            for (size_t j = 0; !host && j < nodes->u.arr.len; ++j) {
+                const char *kind = ffj_str(ffj_get(nodes->u.arr.items[j], "kind"), "");
+                host = !strncmp(kind, "external_", 9);
+            }
+        }
+    }
+    if (host) {
+        if (err && err_cap) snprintf(err, err_cap, "external nodes require host bindings");
+        ffj_free(root);
+        return NULL;
+    }
     ffir_pipeline *p = calloc(1, sizeof(*p));
     if (!p) {
         ffj_free(root);

@@ -2,6 +2,7 @@
 
 [Overlay mixed rates and verify timestamps](../docs/sync.md) ·
 [Run renders with FastAPI and asyncio](render_api/README.md) ·
+[Run Python callbacks before encoding](../docs/video.md#editing-video-before-native-encoding) ·
 [Reorder audio tracks](#reorder-audio-tracks) ·
 [Cut a montage](#cut-a-highlight-montage) · [Animate an inset](#animate-a-moving-inset) ·
 [Inspect streams and audio](#inspect-streams-and-audio) · [Compare pixels](#compare-pixels) ·

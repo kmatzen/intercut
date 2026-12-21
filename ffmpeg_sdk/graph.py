@@ -76,7 +76,7 @@ def _media_letter(media: str) -> str:
 
 @dataclasses.dataclass
 class _NodeSpec:
-    kind: str  # decode | filter | convert | raw_filter
+    kind: str  # decode | filter | convert | raw_filter | external_*
     id: str
     media: str  # default output media type
     inputs: list[Stream] = dataclasses.field(default_factory=list)
@@ -141,6 +141,14 @@ class Stream:
             output_media=output_media or self.media,
             **kwargs,
         )
+
+    def external_transform(self, name: str) -> Stream:
+        """Pass each video sample through a named Python callback before encoding."""
+        return self.graph._external("external_transform", name, self)
+
+    def external_sink(self, name: str) -> None:
+        """Observe samples in a Python callback without consuming a filter pad."""
+        self.graph._external("external_sink", name, self)
 
     def opacity(self, curve):
         """Multiply the alpha channel by a Keyframes curve in local PTS seconds."""
@@ -388,6 +396,26 @@ class Graph:
         st = Stream(self, nid, 0, media)
         self._decode_cache[key] = st
         return st
+
+    def external_source(self, name: str) -> Stream:
+        """Use an iterable supplied by the host when the pipeline runs."""
+        return self._external("external_source", name, None)
+
+    def _external(self, kind: str, name: str, stream: Stream | None) -> Stream:
+        if stream is not None and stream.media != "video":
+            raise ValueError("External callbacks require a video stream")
+        nid = self._next_id("x")
+        self._nodes.append(
+            _NodeSpec(
+                kind=kind,
+                id=nid,
+                media="video",
+                inputs=[] if stream is None else [stream],
+                output_media=[] if kind == "external_sink" else ["video"],
+                payload={"kind": kind, "id": nid, "name": name},
+            )
+        )
+        return Stream(self, nid, 0, "video")
 
     def source(self, filter_name: str, *args: Any, media: str = "video", **kwargs: Any) -> Stream:
         """Create a synthetic source filter node (e.g. `color`, `testsrc2`, `anullsrc`, `sine`)."""
@@ -782,6 +810,9 @@ class Graph:
         stack: list[str] = [
             entry["stream"].node_id for out in self._outputs for entry in out.streams
         ]
+        # Sinks have side effects. Retain every callback so validation also
+        # catches dangling transforms instead of silently dropping them.
+        stack.extend(n.id for n in self._nodes if n.kind.startswith("external_"))
         while stack:
             nid = stack.pop()
             if nid in needed:
@@ -794,14 +825,16 @@ class Graph:
 
     def to_pipeline(self) -> Pipeline:
         """Lower the Graph DAG into a schema-valid `Pipeline` (auto-inserting splits on fan-out)."""
-        if not self._outputs:
+        external = any(n.kind.startswith("external_") for n in self._nodes)
+        if not self._outputs and not external:
             raise ValueError("Graph has no outputs; call graph.output(...) before to_pipeline().")
 
         active_nodes = self._reachable_nodes()
         by_id = {n.id: n for n in active_nodes}
 
         def is_filtered(st: Stream) -> bool:
-            return by_id[st.node_id].kind != "decode"
+            # Keep a video label for the host boundary even on a direct decode.
+            return by_id[st.node_id].kind != "decode" or (external and st.media == "video")
 
         consumers: dict[tuple[str, int], int] = {}
 
@@ -810,8 +843,10 @@ class Graph:
             consumers[key] = consumers.get(key, 0) + 1
 
         for node in active_nodes:
-            for inp in node.inputs:
-                bump(inp)
+            # The host dispatches its own branches for one sample at a time.
+            if not node.kind.startswith("external_"):
+                for inp in node.inputs:
+                    bump(inp)
         for out in self._outputs:
             for entry in out.streams:
                 st = entry["stream"]
@@ -883,11 +918,16 @@ class Graph:
                 if n.kind == "decode":
                     continue
                 for in_pad, inp in enumerate(n.inputs):
-                    src_id, src_pad, media = wire_source(inp)
+                    if n.kind.startswith("external_"):
+                        src_id, src_pad, media = inp.node_id, inp.pad_index, inp.media
+                    else:
+                        src_id, src_pad, media = wire_source(inp)
+                    # External sources can interleave audio and video.
+                    edge_type = {} if external and not self._inputs else {"media": media}
                     ir_links.append(
                         {
-                            "from": {"node": src_id, "pad": src_pad, "media": media},
-                            "to": {"node": n.id, "pad": in_pad, "media": media},
+                            "from": {"node": src_id, "pad": src_pad, **edge_type},
+                            "to": {"node": n.id, "pad": in_pad, **edge_type},
                         }
                     )
 
@@ -992,7 +1032,14 @@ class Graph:
             ir["global"] = {"auto_conversion_filters": self.auto_conversion_filters}
         if has_processing and ir_nodes:
             ir["graphs"] = [{"id": "g0", "nodes": ir_nodes, "links": ir_links}]
-        return Pipeline(ir)
+        if external:
+            ir["ir_version"] = "1.2.0"
+            if not self._inputs and not self._outputs:
+                del ir["inputs"], ir["outputs"]
+        job = Pipeline(ir)
+        if external:
+            job._callback_plan()
+        return job
 
     def check(self, **kwargs: Any) -> Any:
         """Compile to a `Pipeline` and run `.check(...)`."""

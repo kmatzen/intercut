@@ -107,16 +107,8 @@ def _worker(ir: dict, edit: Callable[[MediaSample], bytes], stop: Event) -> None
                     worker.wait()
 
 
-def run_filtered(
-    ir: dict, nodes: list[dict], bindings: Mapping[str, Callback], sink: str, cancel: Event | None
-) -> ApplicationResult:
-    """Inputs are validated copies of the media and application IR."""
-    if sink not in {n["name"] for n in nodes if n["kind"] == "sink"}:
-        raise ValueError(f"Unknown encoder sink {sink!r}")
-    callbacks = dict(bindings)
-    expected = {n["name"] for n in nodes[1:]} - {sink}
-    if callbacks.keys() != expected or not all(map(callable, callbacks.values())):
-        raise ValueError(f"Expected callable bindings for {sorted(expected)}")
+def validate_output(ir: dict) -> Path:
+    """Check the native exchange constraints before opening a file or callback."""
     if len(ir["outputs"]) != 1:
         raise ValueError("Expected one output file")
     out = ir["outputs"][0]
@@ -137,6 +129,21 @@ def run_filtered(
         raise ValueError(
             "Expected a local MP4, MOV, MKV or WebM output with fail or overwrite policy"
         )
+    return dest
+
+
+def run_filtered(
+    ir: dict, nodes: list[dict], bindings: Mapping[str, Callback], sink: str, cancel: Event | None
+) -> ApplicationResult:
+    """Inputs are validated copies of the media and application IR."""
+    if sink not in {n["name"] for n in nodes if n["kind"] == "sink"}:
+        raise ValueError(f"Unknown encoder sink {sink!r}")
+    callbacks = dict(bindings)
+    expected = {n["name"] for n in nodes[1:]} - {sink}
+    if callbacks.keys() != expected or not all(map(callable, callbacks.values())):
+        raise ValueError(f"Expected callable bindings for {sorted(expected)}")
+    dest = validate_output(ir)
+    out = ir["outputs"][0]
     overwrite = out.get("on_exists") == "overwrite"
     if not overwrite and dest.exists():
         raise FileExistsError(dest)

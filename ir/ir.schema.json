@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/kmatzen/ffmpeg-sdk/1.1.0/ir.schema.json",
+  "$id": "https://github.com/kmatzen/intercut/1.2.0/ir.schema.json",
   "title": "FFmpeg Pipeline IR",
-  "description": "The 1.0.0 file graph compiles to FFmpeg argv or libav calls. The 1.1.0 application tree binds named callbacks at execution in the host.",
+  "description": "Named callbacks and FFmpeg operations share graph nodes and links. The Python host supplies callbacks when the graph runs.",
   "type": "object",
   "required": ["ir_version"],
   "if": {
@@ -17,15 +17,78 @@
     }
   },
   "else": {
-    "required": ["inputs", "outputs"],
-    "properties": {
-      "ir_version": { "const": "1.0.0" }
+    "if": {
+      "properties": {
+        "ir_version": { "const": "1.2.0" }
+      }
+    },
+    "then": {
+      "required": ["graphs"],
+      "dependentRequired": {
+        "inputs": ["outputs"],
+        "outputs": ["inputs"]
+      },
+      "properties": {
+        "graphs": {
+          "minItems": 1,
+          "maxItems": 1,
+          "items": {
+            "required": ["nodes", "links"],
+            "properties": {
+              "nodes": {
+                "contains": { "$ref": "#/$defs/external" }
+              }
+            }
+          }
+        }
+      },
+      "if": {
+        "not": {
+          "required": ["inputs"]
+        }
+      },
+      "then": {
+        "propertyNames": {
+          "enum": ["ir_version", "title", "notes", "generator", "graphs"]
+        },
+        "properties": {
+          "graphs": {
+            "items": {
+              "propertyNames": {
+                "enum": ["id", "nodes", "links"]
+              },
+              "properties": {
+                "nodes": {
+                  "items": { "$ref": "#/$defs/external" }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "else": {
+      "required": ["inputs", "outputs"],
+      "properties": {
+        "ir_version": { "const": "1.0.0" },
+        "graphs": {
+          "items": {
+            "properties": {
+              "nodes": {
+                "items": {
+                  "not": { "$ref": "#/$defs/external" }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "additionalProperties": false,
   "properties": {
     "application": {
-      "description": "Synchronous application tree in execution order. Bind names at runtime.",
+      "description": "Legacy callback plan in execution order. New plans store external nodes in graphs.",
       "type": "array",
       "minItems": 2,
       "prefixItems": [
@@ -53,8 +116,8 @@
       }
     },
     "ir_version": {
-      "enum": ["1.0.0", "1.1.0"],
-      "description": "IR contract version. A reader that does not implement this exact major version must refuse the document, not guess."
+      "enum": ["1.0.0", "1.1.0", "1.2.0"],
+      "description": "The reader must understand the selected contract. File graphs use 1.0.0, legacy application arrays use 1.1.0 and graphs with external nodes use 1.2.0."
     },
     "title": { "type": "string", "maxLength": 200, "description": "Human label. It is data: it lands in the run receipt, so a receipt says what produced it." },
     "generator": {
@@ -690,7 +753,8 @@
             "media": { "$ref": "#/$defs/media" },
             "as": { "type": "string", "pattern": "^[A-Za-z0-9_]+$" }
           }
-        }
+        },
+        { "$ref": "#/$defs/external" }
       ]
     },
     "output": {
@@ -1125,6 +1189,19 @@
           "token": { "type": "string", "description": "The option as written, specifier and all: `-c:v`, `-crf`, `-disposition:a:0`." },
           "value": { "type": "string", "description": "Its argument as written, untyped: the semantic maps carry the meaning." }
         }
+      }
+    },
+    "external": {
+      "type": "object",
+      "required": ["kind", "id", "name"],
+      "additionalProperties": false,
+      "description": "A host binding. Only the name is serialized. Links carry samples in declaration order.",
+      "properties": {
+        "kind": {
+          "enum": ["external_source", "external_transform", "external_sink"]
+        },
+        "id": { "type": "string", "pattern": "^x[A-Za-z0-9_]*$" },
+        "name": { "$ref": "#/$defs/binding" }
       }
     }
   }

@@ -21,6 +21,10 @@ from ffmpeg_sdk.probe import MediaInfo, check_inputs
 from ffmpeg_sdk.timeline import Timeline
 
 
+class HostBindingsRequired(ValueError):
+    """A standalone FFmpeg command cannot execute Python callbacks."""
+
+
 class ValidationError(ValueError):
     """Raised by `Pipeline.check()` when a pipeline fails schema, option, or pre-flight checks."""
 
@@ -144,6 +148,7 @@ class Pipeline:
         """Render a PNG of an intermediate video node at an output time."""
         from ffmpeg_sdk.timeline_views import frame_png
 
+        self._require_media_pipeline()
         return frame_png(self, node, at)
 
     def with_keyframe(self, target, at, value) -> Pipeline:
@@ -156,7 +161,14 @@ class Pipeline:
         """Plan the output tracks in rational seconds, optionally probing local files."""
         from ffmpeg_sdk.timeline import plan
 
-        self._require_media_pipeline()
+        if self._requires_host():
+            media, _ = self._callback_plan()
+            if media is None:
+                raise ValueError(
+                    "A callback source has no timeline until the host supplies samples"
+                )
+            # Transforms preserve one frame and its timestamp for every input.
+            return plan(media, probe_inputs)
         return plan(self._ir, probe_inputs)
 
     def to_ascii(self) -> str:
@@ -210,16 +222,21 @@ class Pipeline:
         """
         import validate_ir  # type: ignore[import-not-found]
 
-        if "application" in self._ir:
-            errors = validate_ir.errors(validate_ir.validator(), self._ir)
-            if not errors:
-                errors = validate_ir.cross_ref_checks(self._ir)
-            report = CheckReport(
-                ok=not errors, schema_errors=errors, diagnostics=_diagnostics.schema_errors(errors)
+        if self._requires_host():
+            try:
+                media, _ = self._callback_plan()
+            except ValidationError as exc:
+                if raise_on_error:
+                    raise
+                return exc.report
+            if media is None:
+                return CheckReport(ok=True)
+            return Pipeline(media, gaps=self.gaps).check(
+                preflight=preflight,
+                probe_inputs=probe_inputs,
+                strict_gaps=strict_gaps,
+                raise_on_error=raise_on_error,
             )
-            if errors and raise_on_error:
-                raise ValidationError(report)
-            return report
 
         ensure_surface()
         bind_engine_paths()
@@ -287,22 +304,50 @@ class Pipeline:
     def run(
         self,
         *,
-        backend: str = "cli",
+        backend: str | None = None,
+        bindings: Bindings | None = None,
+        cancel: Event | None = None,
         check: bool = True,
         probe_inputs: bool = False,
         workdir: str | Path | None = None,
-        overwrite: bool = True,
+        overwrite: bool | None = None,
         on_progress: Callable[[Any], None] | None = None,
         ffmpeg: str = "ffmpeg",
         keep_workdir: bool = False,
         raise_on_error: bool = False,
     ) -> Any:
-        """Validate (unless `check=False`) and execute this pipeline, returning a `Receipt`.
+        """Run a media job (Receipt) or a graph with Python callbacks (ApplicationResult).
 
         `backend="cli"` (default) compiles IR to `ffmpeg` argv.
         `backend="libav"` runs the IR directly via the isolated C `ffir` libav* worker subprocess.
+        Pass `bindings` for external nodes. File callbacks run before native encoding and
+        respect the saved overwrite policy. Binding and graph checks are always required.
         """
-        self._require_media_pipeline()
+        if self._requires_host():
+            if bindings is None:
+                self._require_media_pipeline()
+            if workdir is not None or keep_workdir or on_progress is not None or ffmpeg != "ffmpeg":
+                raise ValueError("Callback graphs do not support CLI worker options")
+            media, callbacks = self._callback_plan()
+            if media is None:
+                if backend is not None or overwrite is not None or probe_inputs:
+                    raise ValueError("External sources do not accept file or backend options")
+                return execute(callbacks, bindings, cancel)
+            if backend not in (None, "libav"):
+                raise ValueError("File callbacks require the libav worker and Python bindings")
+            if check:
+                Pipeline(media, gaps=self.gaps).check(probe_inputs=probe_inputs)
+            if overwrite is not None:
+                media["outputs"][0]["on_exists"] = "overwrite" if overwrite else "fail"
+            from host_graph import SINK
+            from ffmpeg_sdk._filtered import run_filtered
+
+            return run_filtered(media, callbacks, bindings, SINK, cancel)
+
+        if bindings is not None or cancel is not None:
+            raise ValueError("Bindings and callback cancellation require external nodes")
+        backend = "cli" if backend is None else backend
+        overwrite = True if overwrite is None else overwrite
         if backend not in ("cli", "libav"):
             raise ValueError(f"Unknown backend {backend!r}; expected 'cli' or 'libav'.")
         if check:
@@ -433,16 +478,50 @@ class Pipeline:
             report=None if ok else (payload.get("error") or res.stderr.strip()),
         )
 
-    def _require_media_pipeline(self) -> None:
-        if "application" in self._ir:
-            raise ValueError("Application nodes require Pipeline.run_application(bindings)")
+    def _requires_host(self) -> bool:
+        from host_graph import requires_host
 
-    def run_application(self, bindings: Bindings, *, cancel: Event | None = None) -> ApplicationResult:
-        """Bind callbacks for this run only. Cancellation takes effect between samples."""
-        if "application" not in self._ir:
-            raise ValueError("Expected an application pipeline")
-        self.check()
-        return execute(self._ir["application"], bindings, cancel)
+        return requires_host(self._ir)
+
+    def _require_media_pipeline(self) -> None:
+        if self._requires_host():
+            raise HostBindingsRequired(
+                "External nodes require Python callbacks. Use Pipeline.run(bindings=...) "
+                "or run_application(bindings) for a callback source."
+            )
+
+    def _callback_plan(self) -> tuple[dict | None, list[dict]]:
+        import host_graph
+        import validate_ir
+        from ffmpeg_sdk._filtered import validate_output
+
+        errors = validate_ir.errors(validate_ir.validator(), self._ir)
+        if not errors:
+            errors = validate_ir.cross_ref_checks(self._ir)
+        if not errors:
+            try:
+                media, callbacks = host_graph.lower(self._ir)
+                if media is not None:
+                    validate_output(media)
+                return media, callbacks
+            except ValueError as exc:
+                errors.append(f"graphs: {exc}")
+        raise ValidationError(
+            CheckReport(
+                ok=False, schema_errors=errors, diagnostics=_diagnostics.schema_errors(errors)
+            )
+        )
+
+    def _application_nodes(self) -> list[dict]:
+        if not self._requires_host() or "outputs" in self._ir:
+            raise ValueError("Expected an application pipeline with an external source")
+        return self._callback_plan()[1]
+
+    def run_application(
+        self, bindings: Bindings, *, cancel: Event | None = None
+    ) -> ApplicationResult:
+        """Compatibility entry point for an externally supplied sample stream."""
+        return execute(self._application_nodes(), bindings, cancel)
 
     def run_filtered(
         self,
@@ -460,11 +539,9 @@ class Pipeline:
         from ffmpeg_sdk._filtered import run_filtered
 
         self._require_media_pipeline()
-        if "application" not in application._ir:
-            raise ValueError("Expected an application pipeline")
-        application.check()
+        nodes = application._application_nodes()
         self.check()
-        return run_filtered(self.to_ir(), application._ir["application"], bindings, sink, cancel)
+        return run_filtered(self.to_ir(), nodes, bindings, sink, cancel)
 
     def process_frames(self, writer, transform=None, *, max_frames: int = 0) -> int:
         """Send one graph's RGB24 output through a synchronous array transform.

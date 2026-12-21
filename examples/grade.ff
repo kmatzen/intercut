@@ -1,0 +1,9 @@
+# Bind grade and monitor with job.run(bindings=...) in Python.
+param src : Path = "build/multitrack/tracks.mkv"
+param out : Path = "build/multitrack/graded.mkv"
+
+source = open($src)
+small = source.v |> scale(320, 180)
+small |> external_sink("monitor")
+graded = small |> external_transform("grade")
+clip(video: graded, audio: source.a) -> $out { codec("ffv1", media: "video"), pcm() }

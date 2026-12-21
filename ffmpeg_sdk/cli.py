@@ -29,7 +29,7 @@ from typing import Any
 from ffmpeg_sdk import __version__, _catalog, _native, verify_output
 from ffmpeg_sdk.decompile import decompile_ir
 from ffmpeg_sdk.dsl import DSLEvalError, DSLSyntaxError, load_dsl
-from ffmpeg_sdk.pipeline import Pipeline, ValidationError, capabilities
+from ffmpeg_sdk.pipeline import HostBindingsRequired, Pipeline, ValidationError, capabilities
 
 
 def _parse_set_params(items: list[str] | None) -> dict[str, str]:
@@ -807,7 +807,7 @@ def main(argv: list[str] | None = None) -> int:
             "compile",
             "doctor",
         ):
-            if isinstance(exc, (DSLSyntaxError, DSLEvalError)):
+            if isinstance(exc, (DSLSyntaxError, DSLEvalError, HostBindingsRequired)):
                 raise SystemExit(str(exc)) from exc
             raise
         print(

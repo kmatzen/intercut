@@ -357,7 +357,7 @@ stop = Event()
 with ff.VideoReader("build/multitrack/tracks.mkv") as reader, ff.VideoWriter(
     "build/multitrack/inverted.mkv", width=reader.width, height=reader.height, fps=reader.fps
 ) as writer:
-    result = job.run_application({
+    result = job.run(bindings={
         "camera": lambda: reader,
         "grade": lambda sample: bytes(255 - b for b in sample.data.to_bytes()),
         "encode": lambda sample: writer.write(sample.data),
@@ -389,10 +389,11 @@ propagate immediately and may leave a sample partially delivered. The runner
 closes closable source iterators on exit. Keep readers and writers in your
 own context managers.
 
-Use `intercut check` or `graph` to inspect these jobs. Only binding names and
-edges are serialized. Application jobs run in Python through `run_application`.
-Use `run_filtered()` below to connect a native media pipeline to an
-application tree while Python hosts the callbacks.
+Use `intercut check` or `intercut graph` to inspect a saved job. Only binding
+names and edges are serialized. You can also start with
+`graph.external_source("camera")` in Python. Existing `run_application(bindings)`
+calls and saved 1.1.0 application plans still work. To let FFmpeg handle the
+input and output, [place callbacks in a file graph](#editing-video-before-native-encoding).
 
 ## Color and HDR
 
@@ -487,28 +488,59 @@ a frame reference alive until all views have been released.
 
 ## Editing video before native encoding
 
-Use `run_filtered()` when the native worker should filter, encode and mux
-the streams. The worker supplies the source of the application tree and
-takes the place of one named sink. Bind the remaining nodes in Python.
+The [grade example](../examples/grade.ff) scales the video once. One branch
+observes the original pixels and the other sends inverted pixels to the encoder.
+FFmpeg handles audio, timestamps and muxing.
+
+```ff
+source = open("build/multitrack/tracks.mkv")
+small = source.v |> scale(320, 180)
+small |> external_sink("monitor")
+graded = small |> external_transform("grade")
+clip(video: graded, audio: source.a) -> "build/multitrack/graded.mkv" { codec("ffv1", media: "video"), pcm() }
+```
+
+Run `intercut graph examples/grade.ff` to inspect the branches. Bind the
+callbacks in Python each time you run the job.
 
 ```python
 import intercut as ff
 
-media = ff.transcode("build/multitrack/tracks.mkv", "build/multitrack/edited.mp4", scale=(320, 180))
-app = ff.from_file("examples/application.ff")
+job = ff.from_file("examples/grade.ff")
 invert = bytes(reversed(range(256)))
-result = media.run_filtered(
-    app,
-    {
-        "grade": lambda sample: sample.data.translate(invert),
-        "monitor": lambda sample: print(sample.timestamp, sample.width, sample.height),
-    },
-    sink="encode",
-)
+result = job.run(bindings={
+    "grade": lambda sample: sample.data.translate(invert),
+    "monitor": lambda sample: print(sample.timestamp, sample.width, sample.height),
+})
+print(result.video, result.cancelled)
 ```
 
-The example expects an audio track. For silent inputs pass `audio_codec=None`
-to `transcode`. Each post-filter sample contains packed RGB24 bytes, dimensions
+You can build the same graph directly in Python and use the same bindings.
+
+```python
+graph = ff.Graph()
+source = graph.input("build/multitrack/tracks.mkv")
+small = source.video.scale(320, 180)
+small.external_sink("monitor")
+graph.output(
+    "build/multitrack/graded.mkv",
+    video=small.external_transform("grade"),
+    audio=source.audio,
+    video_codec="ffv1",
+    audio_codec="pcm_s16le",
+)
+job = graph.to_pipeline()
+```
+
+Place all FFmpeg video filters before the callbacks. The worker hands off
+one video stream immediately before encoding. Several callbacks can share
+that stream. A filter after a callback, a second handoff point or another
+output file fails validation. For a silent input, omit the audio selection
+and codec. A callback graph runs synchronously in Python. Standalone
+`intercut run` and `compile` cannot supply those functions. Existing
+`media.run_filtered(app, bindings, sink="encode")` calls remain supported.
+
+Each post-filter sample contains packed RGB24 bytes, dimensions
 and a presentation timestamp in fractional seconds (or `None`). Return the
 same bytes object to encode the original native frame without RGB conversion
 back to the encoder format. A replacement must be exactly `width * height * 3`

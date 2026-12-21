@@ -30,7 +30,7 @@ from ffmpeg_sdk.dsl import CODEC_ALIASES, DSLEvalError, DSLSyntaxError, parse_ds
 _IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 _BUILTIN_HOVER: dict[str, str] = {
-    "external_source": "Open a named application source bound by run_application().",
+    "external_source": "Read samples from a Python source supplied to run(bindings=...).",
     "external_transform": "Transform video payloads while preserving timestamps and audio.",
     "external_sink": "Send each sample to the named application callback.",
     "open": "`open(path, format?, start?, duration?, ...)` → `Clip`\n\nOpens a media file as a paired `Clip` (video + audio). Probes real files on disk to expose `.duration`, `.size`, `.fps`, `.has_audio`, `.has_video`.",

@@ -1,4 +1,4 @@
-# Supply the callbacks by name to Pipeline.run_application().
+# Supply the callbacks by name to job.run(bindings=...).
 frames = external_source("camera")
 processed = frames |> external_transform("grade")
 processed |> external_sink("encode")

@@ -29,6 +29,8 @@ def _fmt_opts(opts: dict[str, Any] | None, *, limit: int = 4) -> str:
 
 def _node_label(node: dict[str, Any]) -> str:
     kind = node.get("kind", "")
+    if kind.startswith("external_"):
+        return f"{kind.removeprefix('external_')}: {node['name']}"
     if kind == "decode":
         sel = node.get("select") or {}
         media = sel.get("media", "video")
@@ -92,7 +94,8 @@ def render_ascii(ir: dict[str, Any]) -> str:
             lines.append(f"{edge}{node['name']} ({node['kind']})")
         return "\n".join(lines) + "\n"
 
-    lines.append("Inputs:")
+    if ir.get("inputs"):
+        lines.append("Inputs:")
     for inp in ir.get("inputs", []):
         extras: list[str] = []
         if inp.get("format"):
@@ -145,13 +148,17 @@ def render_ascii(ir: dict[str, Any]) -> str:
                     if out_map[nid]
                     else (in_map[nid][0]["to"].get("media", "?") if in_map[nid] else "?")
                 )
+                if kind.startswith("external_"):
+                    tag = "HOST"
+                    if not ir.get("inputs"):
+                        media = "sample"
                 lines.append(
                     f"  {nid:<9s} [{tag:<6s}|{media:<5s}]  {', '.join(ins) or '(source)':<18s} "
                     f"--> {_node_label(n)} --> {', '.join(outs) or '(sink)'}"
                 )
 
-    lines.append("")
-    lines.append("Outputs:")
+    if ir.get("outputs"):
+        lines.extend(["", "Outputs:"])
     for o in ir.get("outputs", []):
         o_extras: list[str] = []
         if o.get("format"):
