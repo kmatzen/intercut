@@ -6,11 +6,13 @@ in one place so callers just do `import ffmpeg_sdk`.
 
 from __future__ import annotations
 
-import io
 import os
+import shlex
 import subprocess
 import sys
+import tempfile
 import threading
+from contextlib import contextmanager
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -53,43 +55,57 @@ def surface_index_path() -> Path:
     return _state_root() / "surface-index"
 
 
-# Concurrent first-use checks must never read a half-built probe or index.
-_build_lock = threading.RLock()
+_thread_lock = threading.Lock()
+
+
+@contextmanager
+def _build_lock(directory: Path):
+    """Serialize cache writers. Keep the lock file so all waiters lock the same inode."""
+    directory.mkdir(parents=True, exist_ok=True)
+    with _thread_lock, (directory / ".intercut-build.lock").open("a+b") as lock:
+        if os.name == "nt":
+            import msvcrt
+
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        yield  # Closing the descriptor releases the lock, including on failure.
 
 
 def ensure_ffir() -> Path:
-    with _build_lock:
-        return _ensure_ffir()
-
-
-def _ensure_ffir() -> Path:
-    """Return path to the standalone C `ffir` libav* worker, compiling it on first use if needed."""
-    bin_path = ffir_bin_path()
+    """Build the standalone native worker once, even across CLI processes."""
+    target = ffir_bin_path()
     sources = (
-        "ffir.c", "ffir_json.c", "ffir_cli.c", "ffir_exec.c",
-        "ffir_internal.h", "ffir.h", "ffir_json.h", "ffir_scale.h",
+        "ffir.c",
+        "ffir_json.c",
+        "ffir_cli.c",
+        "ffir_exec.c",
+        "ffir_internal.h",
+        "ffir.h",
+        "ffir_json.h",
+        "ffir_scale.h",
     )
-    if bin_path.exists() and all(
-        (C_DIR / name).stat().st_mtime_ns <= bin_path.stat().st_mtime_ns for name in sources
-    ):
-        return bin_path
-    build_dir = _state_root()
-    build_dir.mkdir(parents=True, exist_ok=True)
-    if build_dir == ROOT / "build" and (C_DIR / "build.sh").exists():
-        res = subprocess.run(
-            [str(C_DIR / "build.sh")],
-            cwd=str(ROOT),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if res.returncode != 0:
-            raise RuntimeError(
-                f"Failed to compile C libav* worker ({C_DIR / 'build.sh'}):\n"
-                f"{res.stderr or res.stdout}"
-            )
-        return bin_path
 
+    def current() -> bool:
+        if not target.is_file():
+            return False
+        built = target.stat().st_mtime_ns
+        return all((C_DIR / name).stat().st_mtime_ns <= built for name in sources)
+
+    if not current():
+        with _build_lock(target.parent):
+            if not current():
+                with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+                    binary = Path(tmp) / "ffir"
+                    _compile_ffir(binary)
+                    binary.replace(target)
+    return target
+
+
+def _compile_ffir(bin_path: Path) -> None:
     pkg = subprocess.run(
         [
             "pkg-config",
@@ -108,9 +124,8 @@ def _ensure_ffir() -> Path:
     )
     if pkg.returncode != 0:
         raise RuntimeError(f"pkg-config failed for libav* headers:\n{pkg.stderr}")
-    cc = os.environ.get("CC", "cc")
     cmd = [
-        cc,
+        *shlex.split(os.environ.get("CC", "cc")),
         "-std=c11",
         "-O2",
         "-Wall",
@@ -123,42 +138,50 @@ def _ensure_ffir() -> Path:
         str(C_DIR / "ffir_cli.c"),
         "-o",
         str(bin_path),
-        *pkg.stdout.split(),
+        *shlex.split(pkg.stdout),
         "-lm",
     ]
     res = subprocess.run(cmd, capture_output=True, text=True, check=False)
     if res.returncode != 0:
         raise RuntimeError(f"Failed to compile C libav* worker:\n{res.stderr or res.stdout}")
-    return bin_path
 
 
 def ensure_probe() -> Path:
-    with _build_lock:
-        return _ensure_probe()
-
-
-def _ensure_probe() -> Path:
-    """Return path to `av_probe`, compiling it on first use if needed."""
+    """Build the executable and its option dump together."""
     probe = probe_path()
-    if probe.exists() and probe.stat().st_mtime_ns >= (TOOLS_DIR / "av_probe.c").stat().st_mtime_ns:
-        return probe
-    build_dir = _state_root()
-    build_dir.mkdir(parents=True, exist_ok=True)
-    if build_dir == ROOT / "build":
-        res = subprocess.run(
-            [str(TOOLS_DIR / "build_probe.sh")],
-            cwd=str(ROOT),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if res.returncode != 0:
-            raise RuntimeError(
-                f"Failed to compile libav* probe ({TOOLS_DIR / 'build_probe.sh'}):\n"
-                f"{res.stderr or res.stdout}"
-            )
-        return probe
+    if not _probe_ready(probe):
+        with _build_lock(probe.parent):
+            _ensure_probe(probe)
+    return probe
 
+
+def _probe_ready(probe: Path) -> bool:
+    if (
+        not probe.is_file()
+        or probe.stat().st_mtime_ns < (TOOLS_DIR / "av_probe.c").stat().st_mtime_ns
+    ):
+        return False
+    # Older concurrent builds could leave the executable with an empty dump.
+    try:
+        with probe.with_suffix(".tsv").open("rb") as dump:
+            return dump.readline().startswith(b"# av_probe\t") and bool(dump.read(1))
+    except FileNotFoundError:
+        return False
+
+
+def _ensure_probe(probe: Path) -> None:
+    """Called under the cache lock. Publish the executable last."""
+    if _probe_ready(probe):
+        return
+    with tempfile.TemporaryDirectory(dir=probe.parent) as tmp:
+        stage = Path(tmp)
+        _compile_probe(stage)
+        for name in ("protocols.txt", "av_probe.tsv", "av_probe"):
+            (stage / name).replace(probe.parent / name)
+
+
+def _compile_probe(build_dir: Path) -> None:
+    probe = build_dir / "av_probe"
     pkg = subprocess.run(
         [
             "pkg-config",
@@ -177,9 +200,8 @@ def _ensure_probe() -> Path:
     )
     if pkg.returncode != 0:
         raise RuntimeError(f"pkg-config failed for libav* headers:\n{pkg.stderr}")
-    cc = os.environ.get("CC", "cc")
     cmd = [
-        cc,
+        *shlex.split(os.environ.get("CC", "cc")),
         "-O1",
         "-Wall",
         "-Wextra",
@@ -187,7 +209,7 @@ def _ensure_probe() -> Path:
         "-o",
         str(probe),
         str(TOOLS_DIR / "av_probe.c"),
-        *pkg.stdout.split(),
+        *shlex.split(pkg.stdout),
         "-lm",
     ]
     res = subprocess.run(cmd, capture_output=True, text=True, check=False)
@@ -196,6 +218,8 @@ def _ensure_probe() -> Path:
     protos_res = subprocess.run(
         ["ffmpeg", "-hide_banner", "-protocols"], capture_output=True, text=True, check=False
     )
+    if protos_res.returncode != 0:
+        raise RuntimeError(f"Failed to list FFmpeg protocols: {protos_res.stderr}")
     protos = sorted(
         {
             line.strip().split()[0]
@@ -211,48 +235,47 @@ def _ensure_probe() -> Path:
     if dump.returncode != 0:
         raise RuntimeError(f"av_probe dump failed:\n{dump.stderr}")
     tsv.write_text(dump.stdout, encoding="utf-8")
-    return probe
+
+
+def _index_ready(index: Path) -> bool:
+    try:
+        return all((index / name).stat().st_size > 0 for name in ("_names.json", "_io.json"))
+    except FileNotFoundError:
+        return False
 
 
 def ensure_surface() -> Path:
-    with _build_lock:
-        return _ensure_surface()
-
-
-def _ensure_surface() -> Path:
-    """Return path to the sharded `surface-index/`, generating it on first use if needed."""
-    idx = surface_index_path()
-    if (idx / "_names.json").exists():
-        return idx
-    ensure_probe()
-    build_dir = _state_root()
-    if build_dir == ROOT / "build":
-        res = subprocess.run(
-            [sys.executable, str(TOOLS_DIR / "make_surface.py")],
-            cwd=str(ROOT),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if res.returncode != 0:
-            raise RuntimeError(
-                f"Failed to build option surface ({TOOLS_DIR / 'make_surface.py'}):\n"
-                f"{res.stderr or res.stdout}"
+    """Publish a complete, validated index in one rename, with a lock-free warm path."""
+    index = surface_index_path()
+    if _index_ready(index):
+        return index
+    with _build_lock(index.parent):
+        if _index_ready(index):
+            return index
+        probe = probe_path()
+        _ensure_probe(probe)
+        with tempfile.TemporaryDirectory(dir=index.parent) as tmp:
+            staged = Path(tmp) / "index"
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    str(TOOLS_DIR / "make_surface.py"),
+                    "--probe",
+                    str(probe.with_suffix(".tsv")),
+                    "--index-only",
+                    str(staged),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
             )
-        return idx
-
-    import make_surface  # type: ignore[import-not-found]
-
-    make_surface.PROBE_TSV = build_dir / "av_probe.tsv"
-    make_surface.INDEX_DIR = idx
-    make_surface.SURFACE_PATH = build_dir / "surface.json"
-    make_surface.MANIFEST_PATH = build_dir / "manifest.json"
-    make_surface.DOC_PATH = build_dir / "SURFACE.md"
-    buf = io.StringIO()
-    rc = make_surface.main(["--probe", str(build_dir / "av_probe.tsv")], out=buf)
-    if rc != 0:
-        raise RuntimeError(f"Failed to build option surface:\n{buf.getvalue()}")
-    return idx
+            if res.returncode or not _index_ready(staged):
+                raise RuntimeError(f"Failed to build option surface:\n{res.stderr or res.stdout}")
+            if index.exists():
+                # An older build may have stopped between writing _names and _io.
+                index.rename(Path(tmp) / "incomplete")
+            staged.replace(index)
+    return index
 
 
 def bind_engine_paths() -> None:
