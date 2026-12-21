@@ -3,13 +3,18 @@ class Intercut < Formula
 
   desc "Build, validate and run FFmpeg pipelines"
   homepage "https://github.com/kmatzen/intercut"
-  url "https://github.com/kmatzen/intercut/releases/download/v0.5.1/intercut-0.5.1.tar.gz"
-  sha256 "3e958c834bc7112900a946e478dca8b5a0c3b83c890dfd9af945fd939ff72861"
+  url "https://github.com/kmatzen/intercut/releases/download/v0.5.2/intercut-0.5.2.tar.gz"
+  sha256 "798a027b06bd782915433c6516ed7201d996aba1efd35f65f69a8326f2679e3a"
   license "Apache-2.0"
   head "https://github.com/kmatzen/intercut.git", branch: "main"
 
+  bottle do
+    root_url "https://github.com/kmatzen/intercut/releases/download/v0.5.2"
+    sha256 arm64_tahoe: "126837d18861136ef887c591115662c3784079adcd512d23001073a6f6be7697"
+  end
+
   depends_on "ffmpeg"
-  depends_on "pkgconf"
+  depends_on "pkgconf" => :build
   depends_on "python@3.14"
   depends_on "rpds-py" => :no_linkage
 
