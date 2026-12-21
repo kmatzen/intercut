@@ -225,10 +225,11 @@ jobs:
         run: |
           (cd native && sha256sum --check --strict LINUX-SHA256SUMS)
           apt-get update
-          apt-get install -y --no-install-recommends ffmpeg python3-venv python3-jsonschema
+          apt-get install -y --no-install-recommends ffmpeg python3-venv ca-certificates
           if command -v cc || command -v pkg-config || dpkg-query -W libavcodec-dev; then exit 1; fi
-          python3 -m venv --system-site-packages /tmp/client
-          /tmp/client/bin/pip install --no-index native/*.whl
+          python3 -m venv /tmp/client
+          /tmp/client/bin/pip install --only-binary=:all: native/*.whl
+          /tmp/client/bin/pip check
           /tmp/client/bin/python -I .github/check_native.py
 
   wasm:

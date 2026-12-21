@@ -16,7 +16,8 @@ def checked(*args):
 
 def main():
     with tempfile.TemporaryDirectory() as td:
-        work = Path(td)
+        # macOS exposes /private/var through /var. Compare canonical paths.
+        work = Path(td).resolve()
         for name in ("ffmpeg", "ffprobe"):
             (work / name).symlink_to(shutil.which(name))
         os.chdir(work)
@@ -54,7 +55,9 @@ def main():
         import intercut as ff
         from ffmpeg_sdk import _native
 
-        assert _native.BUNDLED and _native.cache_path().is_relative_to(work)
+        assert _native.BUNDLED
+        cache = _native.cache_path()
+        assert cache.is_relative_to(work / "cache"), (cache, work)
         pixels = []
         for backend in ("cli", "libav"):
             checked(*cmd, "run", job, "--backend", backend, "--no-overwrite")
